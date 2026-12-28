@@ -91,9 +91,15 @@ curl -fsS https://natrack.prjski.com/api/health
 
 Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `PORT` et `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. `DB_SOCKET` permet d’utiliser un socket local. Pour Strava, conserver `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REDIRECT_URI`, `STRAVA_WEBHOOK_VERIFY_TOKEN` et `STRAVA_POST_AUTH_REDIRECT`.
 
+## Repères en course
+
+Après la sauvegarde, appliquer `migrate-run-efforts.sql` dans la base NaTrack avant de redémarrer l’API. La migration est relançable. Le webhook conserve dans `sessions.run_efforts` les temps écoulés en secondes fournis par Strava pour 5 km, 10 km, semi-marathon et marathon. Les clés sont les distances en mètres. Les données GPS et les identifiants des efforts sont exclus. La durée de la séance reste indépendante.
+
+Ces chronos suivent la visibilité du résumé de la course. Une synchronisation par liste sans efforts conserve les temps déjà mesurés. Un changement de distance ou de sport les invalide en l’absence de nouveaux temps. Un CSV ou une saisie manuelle ne peut pas fournir de temps certifiés par Strava.
+
 ## Séances
 
-- `GET /users/public`, `/sessions`, `/users/:userId/sessions/public`, `/dashboard/global` pour les données publiques des sportifs. Le fil, les profils, les totaux et les encouragements partagent le filtre `publicSessionWhere`. Pour les séances liées à Strava, seuls les résumés des membres actifs ayant activé la publication sont visibles sans connexion. Ils donnent le prénom, le jour, le sport, la distance et la durée. Les heures, le titre, le tracé et l’identifiant externe sont exclus.
+- `GET /users/public`, `/sessions`, `/users/:userId/sessions/public`, `/dashboard/global` pour les données publiques des sportifs. Le fil, les profils, les totaux et les encouragements partagent le filtre `publicSessionWhere`. Pour les séances liées à Strava, seuls les résumés des membres actifs ayant activé la publication sont visibles sans connexion. Ils donnent le prénom, le jour, le sport, la distance et la durée, y compris les chronos par distance disponibles pour la course. Les heures, le titre, le tracé et l’identifiant externe sont exclus.
 - `PUT /me/sync-visibility` avec `{"published":true}` ou `{"published":false}` modifie uniquement le compte actif authentifié. La migration ajoute `users.publish_synced_stats` à zéro, sans réinitialiser les choix en cas de réexécution. L’activation est indépendante de la liaison OAuth et couvre aussi les séances passées, privées sur Strava et importées par identifiant. Le retrait laisse les séances en base. Les résumés publics ne confèrent aucun droit GPS. Voir le partage individuel et les [conditions Strava, articles 5.13 et 6](https://www.strava.com/legal/api_policy).
 - `POST /auth/login` avec email et password, puis `GET /auth/me` avec un Bearer JWT.
 - `GET /me/sessions` renvoie aussi les imports personnels. Filtres `type=run|walk|swim|strength`, `from` et `to` inclusifs. `limit` (200 maximum) et `page` activent la pagination.

@@ -1,5 +1,6 @@
 const { v4: uuid } = require("uuid");
 const { canManageSessions } = require("./account");
+const { extractRunEfforts } = require("./run-efforts");
 
 const { loadIndex, decision, queueReview, attach, archiveFields, registerReviews } = require("./import-reviews");
 
@@ -96,10 +97,22 @@ function fromStrava(activity) {
       : activity.moving_time || activity.elapsed_time || secondsFromSpeed(activity.distance, activity.average_speed * 3.6),
     strava_activity_id: activity.id_str || activity.id,
   });
+  if (row && type === "run" && Array.isArray(activity.best_efforts)) {
+    row.run_efforts = extractRunEfforts(activity, row.distance);
+  }
   if (row && typeof activity.name === "string") {
     row.strava_name = Array.from(activity.name.trim()).slice(0, 255).join("") || null;
   }
   return row;
+}
+
+// Une liste Strava peut omettre les efforts. Les conserver si la course n'a pas changé.
+function invalidateChangedEfforts(prior, patch) {
+  if (prior.type === "run" && patch.run_efforts === undefined &&
+      ((patch.type && patch.type !== prior.type) ||
+       (patch.distance !== undefined && Number(patch.distance) !== Number(prior.distance)))) {
+    patch.run_efforts = null;
+  }
 }
 
 // Never merge two different Strava IDs, even on identical laps.
@@ -111,6 +124,7 @@ async function importOne(db, userId, values, options, index, strengths) {
     if (prior) {
       if (options.athleteId && !options.recover) {
         const patch = { ...values };
+        invalidateChangedEfforts(prior, patch);
         if (!duration_s && prior.duration_s) delete patch.duration_s;
         const [result] = await db.query(
           "UPDATE sessions SET ? WHERE user_id = ? AND strava_activity_id = ?",
@@ -294,12 +308,17 @@ function registerSessions(api, pool, auth, admin) {
     const [rows] = await pool.query(
       `SELECT s.id, DATE_FORMAT(s.date, '%Y-%m-%d') AS date,
         s.distance, s.duration_s, s.type, s.user_id, u.name AS user_name, u.is_bot,
+        s.run_efforts,
         (s.team_route IS NOT NULL AND s.strava_activity_id IS NULL) AS has_route,
         (s.strava_activity_id IS NOT NULL) AS synced,${ownerColumns}
         (SELECT COUNT(*) FROM session_likes l WHERE l.session_id = s.id) AS likes_count` +
         source + " ORDER BY s.date, s.created_at, s.id" + (limit ? " LIMIT ? OFFSET ?" : ""),
       limit ? [...params, limit, (page - 1) * limit] : params
     );
+    for (const row of rows) {
+      if (row.type === "run" && row.synced && row.run_efforts) row.run_efforts = JSON.parse(row.run_efforts);
+      else delete row.run_efforts;
+    }
     if (!limit) return res.json(rows);
     const [[{ total }]] = await pool.query("SELECT COUNT(*) AS total" + source, params);
     res.json({ rows, page, limit, total });
@@ -422,7 +441,9 @@ function registerSessions(api, pool, auth, admin) {
           await db.rollback();
           return current ? invalid(res) : missing(res);
         }
-        await db.query("UPDATE sessions SET ?" + filter(req), [fields, ...params]);
+        const patch = { ...fields };
+        if (current.strava_activity_id) invalidateChangedEfforts(current, patch);
+        await db.query("UPDATE sessions SET ?" + filter(req), [patch, ...params]);
         await db.commit();
         delete fields.team_route;
         res.json({ id: req.params.id, user_id: owner(req), ...fields });

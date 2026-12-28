@@ -80,7 +80,7 @@ test("l’API contrôle le gestionnaire et la publication avant de modifier ou s
       assert.deepEqual(params.slice(-2), ["session", "athlete"]);
     }
     if (verb === "put") {
-      assert.deepEqual(queries.at(-1).params[0], { distance: 5100 });
+      assert.deepEqual(queries.at(-1).params[0], { distance: 5100, run_efforts: null });
       assert.deepEqual(res.body, { id: "session", user_id: "athlete", distance: 5100 });
     } else assert.equal(res.code, 204);
     queries.length = 0;

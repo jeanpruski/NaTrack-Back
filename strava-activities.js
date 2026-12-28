@@ -102,6 +102,8 @@ async function reconcile(pool, account, id, aspect) {
   if (!stravaSport(data) && (data.sport_type || data.type)) return removeLinked(pool, account, id);
   const row = fromStrava(data);
   if (!row) throw failure(422);
+  // Ici on a reçu le détail complet, contrairement à une liste de synchronisation.
+  if (row.type === "run" && row.run_efforts === undefined) row.run_efforts = null;
   return importSessions(pool, account.user_id, [row], { athleteId: account.athlete_id });
 }
 
