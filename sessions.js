@@ -152,14 +152,28 @@ async function importOne(db, userId, values, { linkManual, athleteId }) {
   return "created";
 }
 
+// Revérifier les deux comptes sous verrou après les appels à Strava.
+async function lockImportOwner(db, userId, adminId) {
+  if (adminId != null) {
+    const [[member]] = await db.query(
+      `SELECT u.id FROM users u JOIN users a ON a.id = ? AND a.role = 'admin'
+       WHERE u.id = ? AND u.tracker_active = 1 AND COALESCE(u.is_bot,0) = 0
+       AND a.tracker_active = 1 AND COALESCE(a.is_bot,0) = 0 FOR UPDATE`, [adminId, userId]
+    );
+    if (!member) throw Object.assign(new Error("admin_access_lost"), { code: "ADMIN_ACCESS_LOST" });
+    return;
+  }
+  const [[member]] = await db.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
+  if (!member) throw new Error("unknown_user");
+}
+
 async function importSessions(pool, userId, rows, options = {}) {
   const db = await pool.getConnection();
   const totals = { created: 0, updated: 0, skipped: 0 };
   try {
     await db.beginTransaction();
     // Serialize a CSV batch and webhook retries for the same athlete.
-    const [users] = await db.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
-    if (!users.length) throw new Error("unknown_user");
+    await lockImportOwner(db, userId, options.adminId);
     if (options.athleteId) {
       const [linked] = await db.query(
         "SELECT user_id FROM strava_accounts WHERE user_id = ? AND athlete_id = ? FOR UPDATE",
@@ -398,4 +412,4 @@ function registerSessions(api, pool, auth, admin) {
   }
 }
 
-module.exports = { publicSessionWhere, manualFields, registerSessions, stravaSport, fromStrava, importFields, importSessions, sessionFields };
+module.exports = { lockImportOwner, publicSessionWhere, manualFields, registerSessions, stravaSport, fromStrava, importFields, importSessions, sessionFields };

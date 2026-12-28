@@ -1,7 +1,7 @@
 const { routePreviews, invalidateRoutes, samplesFromStreams, metricSplits } = require("./route-analysis");
 const { registerRouteAccess } = require("./route-access");
 const { randomUUID } = require("node:crypto");
-const { fromStrava, importSessions, stravaSport } = require("./sessions");
+const { fromStrava, importSessions, lockImportOwner, stravaSport } = require("./sessions");
 
 function stravaId(value) {
   if (typeof value !== "string" && !Number.isSafeInteger(value)) return null;
@@ -198,7 +198,7 @@ function planRecovery(local, incoming) {
   return plan;
 }
 
-async function recoverYear(pool, account, year) {
+async function recoverYear(pool, account, year, adminId) {
   if (!Number.isInteger(year) || year < 1000 || year > new Date().getUTCFullYear() + 1) throw failure(400);
   const incoming = await yearActivities(account, year);
   invalidateRoutes(account.athlete_id);
@@ -206,12 +206,12 @@ async function recoverYear(pool, account, year) {
   try {
     await db.beginTransaction();
     const userId = account.user_id;
-    const [[owner]] = await db.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
+    await lockImportOwner(db, userId, adminId);
     const [[link]] = await db.query(
       "SELECT user_id FROM strava_accounts WHERE user_id = ? AND athlete_id = ? FOR UPDATE",
       [userId, account.athlete_id]
     );
-    if (!owner || !link) throw failure(401);
+    if (!link) throw failure(401);
     const [existing] = await db.query(
       `SELECT DATE_FORMAT(date, '%Y-%m-%d') AS date, type, duration_s,
          CAST(strava_activity_id AS CHAR) AS external_id FROM sessions WHERE user_id = ? FOR UPDATE`,
@@ -238,9 +238,19 @@ async function recoverYear(pool, account, year) {
   }
 }
 
+async function syncRecent(pool, account, adminId) {
+  invalidateRoutes(account.athlete_id);
+  const after = Math.floor(Date.now() / 1000) - 30 * 86400;
+  const activities = await request(account, `athlete/activities?after=${after}&per_page=200`);
+  if (!Array.isArray(activities)) throw failure(502);
+  if (!activities.every((item) => belongsTo(account, item))) throw failure(403);
+  const rows = activities.map(fromStrava).filter(Boolean);
+  return importSessions(pool, account.user_id, rows, { athleteId: account.athlete_id, adminId });
+}
+
 function registerStravaActivities(
   api,
-  { pool, requireAuth, getStravaAccountByUser, ensureStravaAccessByAthlete, subscriptionId }
+  { pool, requireAuth, requireAdmin, getStravaAccountByUser, ensureStravaAccessByAthlete, subscriptionId }
 ) {
   // Évite de rejouer une liste ancienne après une notification, et de renouveler deux fois le même jeton.
   const active = new Map();
@@ -356,20 +366,47 @@ function registerStravaActivities(
     requireAuth,
     personal((account, _id, req) => recoverYear(pool, account, req.body?.year))
   );
-  api.post(
-    "/strava/sync",
-    requireAuth,
-    personal(async (account) => {
-      invalidateRoutes(account.athlete_id);
-      const after = Math.floor(Date.now() / 1000) - 30 * 86400;
-      const activities = await request(account, `athlete/activities?after=${after}&per_page=200`);
-      const rows = activities
-        .filter((a) => belongsTo(account, a))
-        .map(fromStrava)
-        .filter(Boolean);
-      return importSessions(pool, account.user_id, rows, { athleteId: account.athlete_id });
-    })
-  );
+  api.post("/strava/sync", requireAuth, personal((account) => syncRecent(pool, account)));
+
+  // Seul le rattachement existant du profil détermine l’athlète. Aucun jeton,
+  // identifiant Strava ou détail de séance n’est envoyé à l’administrateur.
+  if (!requireAdmin) return;
+  const adminAction = (action) => async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    try {
+      const [[member]] = await pool.query(
+        `SELECT u.id, CAST(a.athlete_id AS CHAR) AS athlete
+         FROM users u LEFT JOIN strava_accounts a ON a.user_id = u.id
+         WHERE u.id = ? AND u.tracker_active = 1 AND COALESCE(u.is_bot,0) = 0`,
+        [req.params.userId]
+      );
+      if (!member) return res.status(404).json({ error: "member_not_found" });
+      if (action === "status") return res.json({ connected: !!member.athlete });
+      if (!member.athlete) throw failure(401);
+      const year = req.body?.year;
+      if (action === "recover" && (!Number.isInteger(year) || year < 1000 || year > new Date().getFullYear()))
+        throw failure(400);
+      const report = await withAccount(member.athlete, member.id, async (account) => {
+        if (action === "recover") return recoverYear(pool, account, year, req.user.id);
+        if (action === "sync") return syncRecent(pool, account, req.user.id);
+        const sample = await request(account, "athlete/activities?per_page=1");
+        if (!Array.isArray(sample)) throw failure(502);
+        if (!sample.every((item) => belongsTo(account, item))) throw failure(403);
+        return { verified: true };
+      });
+      return res.json(report);
+    } catch (error) {
+      if (error.code === "ADMIN_ACCESS_LOST") return res.status(403).json({ error: "forbidden" });
+      const status = error.message === "strava_disconnected" ? 409 :
+        { 400: 400, 401: 409, 403: 409, 429: 429 }[error.status] || 502;
+      return res.status(status).json({ error: "strava_admin_error" });
+    }
+  };
+  const path = "/users/:userId/strava/";
+  api.get(path + "status", requireAuth, requireAdmin, adminAction("status"));
+  for (const action of ["check", "sync", "recover"]) {
+    api.post(path + action, requireAuth, requireAdmin, adminAction(action));
+  }
 }
 
 module.exports = { registerStravaActivities, readEvent, routeData, reconcile, yearActivities, planRecovery, recoverYear };

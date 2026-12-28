@@ -368,7 +368,7 @@ api.get("/strava/connect", requireAuth, (req, res) => {
     client_id: STRAVA_CLIENT_ID,
     redirect_uri: STRAVA_REDIRECT_URI,
     response_type: "code",
-    approval_prompt: "auto",
+    approval_prompt: req.query.reauthorize === "1" ? "force" : "auto",
     scope: "activity:read_all",
     state,
   });
@@ -475,7 +475,7 @@ api.get("/strava/webhook", (req, res) => {
 });
 
 registerStravaActivities(api, {
-  pool, requireAuth, getStravaAccountByUser, ensureStravaAccessByAthlete,
+  pool, requireAuth, requireAdmin, getStravaAccountByUser, ensureStravaAccessByAthlete,
   subscriptionId: process.env.STRAVA_WEBHOOK_SUBSCRIPTION_ID,
 });
 

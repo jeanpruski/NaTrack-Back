@@ -111,6 +111,17 @@ Les routes administrateur revérifient le rôle actif dans la base. Seul le prop
 
 `GET /strava/connect`, `/strava/callback`, `/strava/status`, `/strava/logs` et `POST /strava/exchange`, `/strava/disconnect`. Le périmètre OAuth demandé est `activity:read_all`.
 
+### Assistance Strava par l’administrateur
+
+Sous `/users/:userId/strava/`, les routes suivantes exigent un administrateur actif vérifié dans la base et un destinataire actif. Aucun identifiant d’athlète fourni par le client n’est utilisé. Les imports revérifient la liaison et les droits des deux comptes avant écriture dans la transaction.
+
+- `GET status` renvoie seulement `connected`, qui indique la présence d’une liaison en base.
+- `POST check` vérifie la lecture des activités et renouvelle le jeton si nécessaire. Il renvoie uniquement `verified`.
+- `POST sync` applique la synchronisation habituelle des 30 derniers jours avec une limite de 200 activités.
+- `POST recover` avec une année numérique dans `year` complète les durées manquantes et les sorties absentes sans écraser les distances existantes.
+
+Les imports renvoient uniquement des compteurs. Une liaison absente ou révoquée donne une réponse 409. Une limitation Strava donne 429. Ces routes n’autorisent ni l’accès au GPS, ni l’échange de jetons, ni la connexion d’un tiers. Le lien du profil avec `?connexion=strava` permet au titulaire de s’identifier dans NaTrack et de confirmer la liaison. Seul l’appel authentifié du titulaire à `/strava/connect?reauthorize=1` ouvre la demande de consentement Strava pour son compte. Aucune migration SQL.
+
 ### Abonnement et contrôle
 
 Conserver l’abonnement s’il pointe déjà sur l’URL publique HTTPS `/api/strava/webhook`. Le même abonnement couvre créations, mises à jour et suppressions. En l’absence d’abonnement, enregistrer cette URL auprès de Strava avec le jeton de vérification configuré. Voir la [gestion des abonnements Strava](https://developers.strava.com/docs/webhooks/). Pour filtrer les notifications d’autres abonnements, définir `STRAVA_WEBHOOK_SUBSCRIPTION_ID` avec l’identifiant numérique de l’abonnement puis relancer l’API. Cet identifiant ne constitue pas une signature.
