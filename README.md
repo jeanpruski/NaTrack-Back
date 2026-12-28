@@ -80,7 +80,7 @@ Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `P
 ## Séances
 
 - `GET /users/public`, `/sessions`, `/users/:userId/sessions/public`, `/dashboard/global` pour les données publiques des sportifs. Le fil, les profils, les totaux et les encouragements partagent le filtre `publicSessionWhere`. Pour les séances liées à Strava, seuls les résumés des membres actifs ayant activé la publication sont visibles sans connexion. Ils donnent le prénom, le jour, le sport, la distance et la durée. Les heures, le titre, le tracé et l’identifiant externe sont exclus.
-- `PUT /me/sync-visibility` avec `{"published":true}` ou `{"published":false}` modifie uniquement le compte actif authentifié. La migration ajoute `users.publish_synced_stats` à zéro, sans réinitialiser les choix en cas de réexécution. L’activation est indépendante de la liaison OAuth et couvre aussi les séances passées, privées sur Strava et importées par identifiant. Le retrait laisse les séances en base. Les [conditions Strava](https://www.strava.com/legal/api_policy) limitent l’affichage des données de l’API au propriétaire. L’accord des membres ne vaut pas dérogation de Strava.
+- `PUT /me/sync-visibility` avec `{"published":true}` ou `{"published":false}` modifie uniquement le compte actif authentifié. La migration ajoute `users.publish_synced_stats` à zéro, sans réinitialiser les choix en cas de réexécution. L’activation est indépendante de la liaison OAuth et couvre aussi les séances passées, privées sur Strava et importées par identifiant. Le retrait laisse les séances en base. Les résumés publics ne confèrent aucun droit GPS. Voir le partage individuel et les [conditions Strava, articles 5.13 et 6](https://www.strava.com/legal/api_policy).
 - `POST /auth/login` avec email et password, puis `GET /auth/me` avec un Bearer JWT.
 - `GET /me/sessions` renvoie aussi les imports personnels. Filtres `type=run|walk|swim|strength`, `from` et `to` inclusifs. `limit` (200 maximum) et `page` activent la pagination.
 - `POST /me/sessions` avec `{ "date": "2026-02-28", "type": "walk", "distance": 3200, "duration_s": 2100 }`. Pour la course, la marche et la natation, la distance en mètres suffit avec le sport et la date. La durée `duration_s` est prioritaire. À défaut, `speed_kmh` permet de calculer la durée en secondes à partir de la distance. Si les deux mesures manquent, la séance compte pour les distances et reste hors des moyennes de vitesse. `PUT` partiel et `DELETE` sur `/me/sessions/:id`.
@@ -89,6 +89,17 @@ Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `P
 - `/users/:userId/sessions` offre les mêmes opérations à un admin pour les séances manuelles d’un autre sportif.
 - `GET /me/session-likes` et `POST /sessions/:id/like` gèrent les encouragements. `GET /sessions/:id/likes` renvoie les prénoms par ordre alphabétique aux membres actifs connectés pour une séance publique. Un ancien membre reste anonyme. `GET /me/shoe-progress` mesure uniquement la course.
 - `GET /seasons`, `/season/active` et `/news` restent disponibles pour les archives.
+
+## Accès individuel aux tracés Strava
+
+Sauvegarder et vérifier la base, puis appliquer `migrate-route-access.sql` avant la mise à jour de `app.js`, `route-access.js`, `route-analysis.js` et `strava-activities.js`. Cette migration idempotente crée une table vide sans coordonnées. Les accords sont liés à la personne, au lecteur et au compte Strava. Le déploiement ne crée aucune demande.
+
+- `GET /me/route-access` liste les profils éligibles et les seules relations du membre connecté.
+- `POST /users/:id/route-request` demande l’accès aux parcours de ce profil. Les doublons sont sans effet.
+- `POST /me/route-access/:id` accepte une action sur la demande identifiée par son UUID. Le propriétaire peut accepter (`accept`), refuser ou retirer (`withdraw`). Le lecteur peut annuler ou renoncer (`cancel`).
+- `GET /users/:id/route-previews?year=AAAA` fournit les identifiants locaux et les polylignes simplifiées. Le filtre facultatif `session` limite la réponse à une séance. Un contrôle d’accès a lieu avant et après lecture, y compris sur un résultat en cache. Aucun flux détaillé ni titre n’est transmis.
+
+Le partage est directionnel et couvre les activités passées et futures. Il requiert deux membres actifs, une liaison valide et des résumés publiés par le propriétaire. Désactiver les résumés suspend le partage. Déconnecter ou changer le compte Strava retire les accords correspondants. Les séances privées ou de visibilité inconnue sont écartées. Les [réglages de visibilité de carte sur Strava](https://support.strava.com/en-us/articles/15402012-how-do-i-edit-my-map-visibility-on-strava) ne se transmettent pas automatiquement. Le propriétaire en est averti avant le partage. La capacité de l’application déclarée par l’administrateur est au plus de 9 999 athlètes. Réexaminer ce périmètre en cas de changement.
 
 ## Parcours GPX partagés dans NaTrack
 

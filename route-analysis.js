@@ -8,7 +8,7 @@ function invalidateRoutes(athlete) {
 }
 setInterval(() => invalidateRoutes(null), 60000).unref();
 
-async function routePreviews(pool, account, year, { request, belongsTo, stravaId, failure }) {
+async function routePreviews(pool, account, year, { request, belongsTo, stravaId, failure, shared = false }) {
   if (!Number.isInteger(year) || year < 1900 || year > new Date().getUTCFullYear() + 1) throw failure(400);
   const [rows] = await pool.query(
     `SELECT s.id, CAST(s.strava_activity_id AS CHAR) AS external_id
@@ -23,6 +23,7 @@ async function routePreviews(pool, account, year, { request, belongsTo, stravaId
   let cached = previews.get(key);
   if (!cached || cached.until <= Date.now()) {
     const lines = new Map();
+    const shareable = new Set();
     const after = Date.UTC(year, 0, 1) / 1000 - 86400;
     const before = Date.UTC(year + 1, 0, 1) / 1000 + 86400;
     const wanted = new Set(rows.map((r) => r.external_id));
@@ -41,6 +42,11 @@ async function routePreviews(pool, account, year, { request, belongsTo, stravaId
         if (typeof line !== "string" || !line.length || line.length > 100000) continue;
         bytes += line.length;
         if (bytes > 8000000) throw failure(502);
+        // Ne pas deviner la visibilité si Strava ne la fournit pas.
+        const visible = item.visibility == null
+          ? item.private === false
+          : ["everyone", "followers_only"].includes(item.visibility) && item.private !== true;
+        if (visible) shareable.add(id);
         lines.set(id, {
           polyline: line,
           elevation_m: Number.isFinite(item.total_elevation_gain) ? item.total_elevation_gain : null,
@@ -49,12 +55,12 @@ async function routePreviews(pool, account, year, { request, belongsTo, stravaId
       if (!wanted.size || !result.length) break;
       if (page === 25) throw failure(502);
     }
-    cached = { athlete, lines, until: Date.now() + ttl };
+    cached = { athlete, lines, shareable, until: Date.now() + ttl };
     if (previews.size >= 24) previews.delete(previews.keys().next().value);
     previews.set(key, cached);
   }
   return rows
-    .filter((r) => cached.lines.has(r.external_id))
+    .filter((r) => cached.lines.has(r.external_id) && (!shared || cached.shareable.has(r.external_id)))
     .map((r) => ({ id: r.id, ...cached.lines.get(r.external_id) }));
 }
 

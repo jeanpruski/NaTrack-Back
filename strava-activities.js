@@ -1,4 +1,5 @@
 const { routePreviews, invalidateRoutes, samplesFromStreams, metricSplits } = require("./route-analysis");
+const { registerRouteAccess } = require("./route-access");
 const { randomUUID } = require("node:crypto");
 const { fromStrava, importSessions, stravaSport } = require("./sessions");
 
@@ -265,6 +266,12 @@ function registerStravaActivities(
     active.set(key, task);
     return task;
   }
+
+  registerRouteAccess(api, {
+    pool, requireAuth,
+    previews: (athlete, owner, year) => withAccount(athlete, owner, (account) =>
+      routePreviews(pool, account, year, { request, belongsTo, stravaId, failure, shared: true })),
+  });
 
   const enqueue = eventQueue(pool, (job) =>
     withAccount(job.athlete, job.user_id, (account) => reconcile(pool, account, job.activity, job.aspect))

@@ -170,6 +170,7 @@ async function upsertStravaAccount({ userId, athleteId, accessToken, refreshToke
   const values = { athlete_id: athleteId, access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt };
   const [result] = await pool.query("UPDATE strava_accounts SET ?, updated_at = NOW() WHERE user_id = ?", [values, userId]);
   if (!result.affectedRows) await pool.query("INSERT INTO strava_accounts SET ?", { user_id: userId, ...values });
+  await pool.query("DELETE FROM route_access WHERE owner_id = ? AND athlete_id <> ?", [userId, athleteId]);
 }
 
 async function getStravaAccountByAthlete(athleteId) {
@@ -395,7 +396,10 @@ api.get("/strava/status", requireAuth, async (req, res) => {
 // Strava disconnect (user)
 api.post("/strava/disconnect", requireAuth, async (req, res) => {
   try {
-    await pool.query("DELETE FROM strava_accounts WHERE user_id = ?", [req.user.id]);
+    await pool.query(
+      "DELETE a, r FROM strava_accounts a LEFT JOIN route_access r ON r.owner_id = a.user_id WHERE a.user_id = ?",
+      [req.user.id]
+    );
     res.json({ disconnected: true });
   } catch (e) {
     console.error("POST /strava/disconnect error:", e);
