@@ -1,3 +1,4 @@
+const { routePreviews, invalidateRoutes, samplesFromStreams, metricSplits } = require("./route-analysis");
 const { randomUUID } = require("node:crypto");
 const { fromStrava, importSessions, stravaSport } = require("./sessions");
 
@@ -34,7 +35,13 @@ function belongsTo(account, activity) {
 }
 
 async function detail(account, id) {
-  const data = await request(account, "activities/" + id);
+  let data;
+  try {
+    data = await request(account, "activities/" + id);
+  } catch (error) {
+    if (error.status === 404) invalidateRoutes(account.athlete_id);
+    throw error;
+  }
   if (!belongsTo(account, data) || stravaId(data.id_str ?? data.id) !== id) throw failure(403);
   return data;
 }
@@ -74,6 +81,7 @@ async function removeLinked(pool, account, id) {
 }
 
 async function reconcile(pool, account, id, aspect) {
+  invalidateRoutes(account.athlete_id);
   // Les notifications ne sont pas signées. Toujours relire Strava, y compris avant suppression.
   let data;
   try {
@@ -192,6 +200,7 @@ function planRecovery(local, incoming) {
 async function recoverYear(pool, account, year) {
   if (!Number.isInteger(year) || year < 1000 || year > new Date().getUTCFullYear() + 1) throw failure(400);
   const incoming = await yearActivities(account, year);
+  invalidateRoutes(account.athlete_id);
   const db = await pool.getConnection();
   try {
     await db.beginTransaction();
@@ -299,13 +308,32 @@ function registerStravaActivities(
   }
 
   api.get(
+    "/me/route-previews",
+    requireAuth,
+    personal((account, _id, req) => routePreviews(pool, account, Number(req.query.year),
+      { request, belongsTo, stravaId, failure }))
+  );
+  api.get(
     "/me/sessions/:id/route",
     requireAuth,
-    personal(async (account, id) => {
+    personal(async (account, id, req) => {
       const activity = await detail(account, id);
+      let samples = [];
+      let stream_error = null;
+      if (req.query.analysis === "1" && routeData(activity).polyline) {
+        try {
+          const streams = await request(account,
+            "activities/" + id + "/streams?keys=latlng,distance,time,altitude,velocity_smooth&key_by_type=true");
+          samples = samplesFromStreams(streams);
+        } catch (error) {
+          // Un flux absent ne doit jamais empêcher l'ouverture de la carte.
+          stream_error = error.status === 429 ? "limit" : "unavailable";
+        }
+      }
       const values = fromStrava(activity);
       return {
         ...routeData(activity),
+        samples, stream_error, splits: metricSplits(activity),
         duration_s: values?.duration_s || null,
         elevation_m: Number.isFinite(activity.total_elevation_gain) ? activity.total_elevation_gain : null,
       };
@@ -325,6 +353,7 @@ function registerStravaActivities(
     "/strava/sync",
     requireAuth,
     personal(async (account) => {
+      invalidateRoutes(account.athlete_id);
       const after = Math.floor(Date.now() / 1000) - 30 * 86400;
       const activities = await request(account, `athlete/activities?after=${after}&per_page=200`);
       const rows = activities
