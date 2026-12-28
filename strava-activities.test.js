@@ -59,8 +59,9 @@ function database() {
     rollback() {},
     release() {},
     async query(sql, params) {
-      if (sql.startsWith("SELECT")) return [[{ id: "local", duration_s: 500 }]];
-      assert.match(sql, /^(UPDATE sessions|DELETE FROM sessions|DELETE FROM session_likes)/);
+      if (sql.startsWith("SELECT") && sql.includes("FROM import_reviews")) return [[]];
+      if (sql.startsWith("SELECT")) return [[{ id: "local", external_id: "10", duration_s: 500 }]];
+      assert.match(sql, /^(UPDATE sessions|DELETE FROM sessions|DELETE FROM session_likes|DELETE r FROM import_reviews)/);
       writes.push({ sql, params });
       return [{ changedRows: 1 }];
     },
@@ -120,7 +121,8 @@ test("une notification seule, une erreur ou une réponse d’un autre propriéta
   await assert.rejects(reconcile(pool, account, "10", "update"));
   assert.equal(pool.writes.length, 0);
   assert.deepEqual(await reconcile(pool, account, "10", "delete"), { removed: 1 });
-  assert.equal(pool.writes.length, 2);
+  assert.equal(pool.writes.length, 3);
+  assert.match(pool.writes[2].sql, /DELETE r FROM import_reviews/);
   assert.match(
     pool.writes[1].sql,
     /DELETE FROM sessions WHERE id = \? AND user_id = \? AND strava_activity_id = \?/
@@ -128,8 +130,8 @@ test("une notification seule, une erreur ou une réponse d’un autre propriéta
   assert.deepEqual(pool.writes[1].params, ["local", "u", "10"]);
 });
 
-test("rattrapage annuel par identifiant, pas de réécriture des durées ni de doublon manuel", () => {
-  const { planRecovery } = require("./strava-activities");
+test("rattrapage annuel par identifiant, pas de réécriture des durées ni de doublon manuel", async () => {
+  const { importSessions } = require("./sessions");
   const base = { type: "run", date: "2026-03-08", duration_s: 500 };
   const existing = [
     { ...base, external_id: "1", duration_s: null },
@@ -145,9 +147,20 @@ test("rattrapage annuel par identifiant, pas de réécriture des durées ni de d
     { ...base, date: "2026-03-10", strava_activity_id: "5" },
     { ...base, date: "2026-03-10", strava_activity_id: "6", type: "walk" },
   ];
-  assert.deepEqual(planRecovery(existing, batch), {
-    create: [batch[2], batch[5]], complete: [batch[0]], skipped: 1, uncertain: 2,
-  });
+  const writes = [];
+  const db = {
+    beginTransaction() {}, commit() {}, rollback() {}, release() {},
+    async query(sql, params) {
+      if (sql.includes("FROM sessions")) return [existing];
+      if (sql.startsWith("SELECT") && sql.includes("FROM import_reviews")) return [[]];
+      if (sql.startsWith("SELECT")) return [[{ id: "u" }]];
+      writes.push([sql.split(" ")[0], params.strava_activity_id || params.external_id || params[0]]);
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const result = await importSessions({ getConnection: async () => db }, "u", batch, { athleteId: 12, recover: true });
+  assert.deepEqual(result, { created: 2, updated: 1, skipped: 1, uncertain: 2 });
+  assert.deepEqual(writes, [["UPDATE", 500], ["INSERT", "3"], ["INSERT", "4"], ["INSERT", "5"], ["INSERT", "6"]]);
 });
 
 test("rattrapage paginé, année locale, identifiants uniques et vérification du propriétaire", async (t) => {

@@ -117,7 +117,8 @@ test("une mise à jour Strava sans mesure ne supprime pas le temps déjà connu"
     rollback() {},
     release() {},
     async query(sql, params) {
-      if (sql.startsWith("SELECT")) return [[{ id: "s", duration_s: 1800 }]];
+      if (sql.includes("FROM import_reviews")) return [[]];
+      if (sql.startsWith("SELECT")) return [[{ id: "s", external_id: row.strava_activity_id, duration_s: 1800 }]];
       assert.match(sql, /^UPDATE sessions/);
       updated = params[0];
       return [{ changedRows: 1 }];
@@ -151,7 +152,8 @@ test("un dépôt volontaire ne partage que les quatre valeurs du fichier, même 
     async query(sql, params) {
       if (sql.startsWith("SELECT id FROM users")) return [[{ id: "membre" }]];
       if (sql.startsWith("SELECT user_id FROM strava_accounts")) return [[{ user_id: "membre" }]];
-      if (sql.startsWith("SELECT id, duration_s")) return [[{ id: "a", duration_s: 7200 }]];
+      if (sql.includes("FROM import_reviews")) return [[]];
+      if (sql.startsWith("SELECT id, duration_s")) return [[{ id: "a", external_id: activity.id_str, duration_s: 7200 }]];
       if (sql.startsWith("UPDATE sessions SET team_csv")) shared.push(params);
       else assert.ok(sql.startsWith("UPDATE sessions SET ?"));
       return [{ changedRows: 1 }];
@@ -232,4 +234,24 @@ test("les prénoms des encouragements restent réservés aux membres actifs sur 
   rows = [];
   await route[1](req, res);
   assert.equal(res.code, 404);
+});
+
+test("un export manuel peut contenir deux renforcements le même jour sans comparer leurs durées", async () => {
+  const { importSessions } = require("./sessions");
+  const sessions = [];
+  const db = {
+    beginTransaction() {}, commit() {}, rollback() {}, release() {},
+    async query(sql, params) {
+      if (sql.startsWith("SELECT id FROM users")) return [[{ id: "membre" }]];
+      if (sql.startsWith("SELECT COUNT")) return [[{ count: sessions.length }]];
+      assert.match(sql, /^INSERT INTO sessions/);
+      sessions.push(params);
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const strength = { date: "2026-03-08", type: "strength", distance: 0, duration_s: 1200 };
+  const upload = () => importSessions({ getConnection: async () => db }, "membre", [strength, strength]);
+  assert.equal((await upload()).created, 2);
+  assert.equal((await upload()).skipped, 2);
+  assert.equal(sessions.length, 2);
 });

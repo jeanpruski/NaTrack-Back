@@ -85,7 +85,7 @@ Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `P
 - `GET /me/sessions` renvoie aussi les imports personnels. Filtres `type=run|walk|swim|strength`, `from` et `to` inclusifs. `limit` (200 maximum) et `page` activent la pagination.
 - `POST /me/sessions` avec `{ "date": "2026-02-28", "type": "walk", "distance": 3200, "duration_s": 2100 }`. Pour la course, la marche et la natation, la distance en mètres suffit avec le sport et la date. La durée `duration_s` est prioritaire. À défaut, `speed_kmh` permet de calculer la durée en secondes à partir de la distance. Si les deux mesures manquent, la séance compte pour les distances et reste hors des moyennes de vitesse. `PUT` partiel et `DELETE` sur `/me/sessions/:id`.
 - Pour le renforcement, envoyer par exemple `{ "date": "2026-02-28", "type": "strength", "duration_s": 2700 }`. La durée en secondes est obligatoire, la distance vaut 0. Un retour à un sport à distance demande un métrage positif. Le tableau global expose `strength_sessions` et `strength_duration_s`.
-- `POST /me/sessions/import` avec `{ "rows": [...] }`, de 1 à 200 séances par transaction. Un identifiant Strava connu peut compléter une durée manquante. Deux activités d’identifiants distincts restent séparées. Sans identifiant, la comparaison porte sur la date, le sport et les mètres (la durée pour le renforcement). `linkManual: true` autorise l’association d’une unique correspondance manuelle avec Strava, qui rend cette séance privée. Aucune durée existante n’est écrasée.
+- `POST /me/sessions/import` avec `{ "rows": [...] }`, de 1 à 200 séances par transaction. Un identifiant Strava connu peut compléter une durée manquante. Deux activités d’identifiants distincts restent séparées. Sans identifiant, un fichier NaTrack est dédoublonné par date, sport et mètres. Pour le renforcement sans identifiant, on conserve le nombre de séances du fichier par jour.
 - `/users/:userId/sessions` offre les mêmes opérations à un admin pour les séances manuelles d’un autre sportif.
 - `GET /me/session-likes` et `POST /sessions/:id/like` gèrent les encouragements. `GET /sessions/:id/likes` renvoie les prénoms par ordre alphabétique aux membres actifs connectés pour une séance publique. Un ancien membre reste anonyme. `GET /me/shoe-progress` mesure uniquement la course.
 - `GET /seasons`, `/season/active` et `/news` restent disponibles pour les archives.
@@ -118,9 +118,9 @@ Sous `/users/:userId/strava/`, les routes suivantes exigent un administrateur ac
 - `GET status` renvoie seulement `connected`, qui indique la présence d’une liaison en base.
 - `POST check` vérifie la lecture des activités et renouvelle le jeton si nécessaire. Il renvoie uniquement `verified`.
 - `POST sync` applique la synchronisation habituelle des 30 derniers jours avec une limite de 200 activités.
-- `POST recover` avec une année numérique dans `year` complète les durées manquantes et les sorties absentes sans écraser les distances existantes.
+- `POST recover` avec une année numérique dans `year` complète les durées manquantes des séances déjà liées et rapproche les nouvelles activités des saisies manuelles.
 
-Les imports renvoient uniquement des compteurs. Une liaison absente ou révoquée donne une réponse 409. Une limitation Strava donne 429. Ces routes n’autorisent ni l’accès au GPS, ni l’échange de jetons, ni la connexion d’un tiers. Le lien du profil avec `?connexion=strava` permet au titulaire de s’identifier dans NaTrack et de confirmer la liaison. Seul l’appel authentifié du titulaire à `/strava/connect?reauthorize=1` ouvre la demande de consentement Strava pour son compte. Aucune migration SQL.
+Les imports renvoient uniquement des compteurs. Une liaison absente ou révoquée donne une réponse 409. Une limitation Strava donne 429. Ces routes n’autorisent ni l’accès au GPS, ni l’échange de jetons, ni la connexion d’un tiers. Le lien du profil avec `?connexion=strava` permet au titulaire de s’identifier dans NaTrack et de confirmer la liaison. Seul l’appel authentifié du titulaire à `/strava/connect?reauthorize=1` ouvre la demande de consentement Strava pour son compte.
 
 ### Abonnement et contrôle
 
@@ -148,4 +148,16 @@ Appliquer `migrate-team-csv.sql` avant cette version. Le champ facultatif `sessi
 
 ### Compléter les mesures manquantes
 
-`POST /strava/recover` avec `{"year":2026}` est réservé au propriétaire connecté. Cette action ponctuelle charge les pages d’une année locale puis vérifie la liaison du compte dans une transaction. Elle complète uniquement les durées manquantes sur les identifiants de même date et sport. Elle ajoute les sorties absentes et laisse en attente les dates où une saisie manuelle ou un identifiant non reconnu du même sport pourrait faire doublon. Aucun remplacement de distance, aucune suppression. Les listes et bilans lisent MySQL. Les tracés GPS sont chargés séparément des totaux MySQL.
+`POST /strava/recover` avec `{"year":2026}` est réservé au propriétaire connecté. Cette action ponctuelle charge les pages d’une année locale puis vérifie la liaison du compte dans une transaction. Elle complète uniquement les durées manquantes sur les identifiants de même date et sport. Elle ajoute les sorties absentes et utilise le rapprochement ci-dessous pour les saisies manuelles. Une référence liée absente du relevé annuel pour ce sport et ce jour empêche toute association automatique. Les listes et bilans lisent MySQL. Les tracés GPS sont chargés séparément des totaux MySQL.
+
+
+### Rapprochement des imports Strava
+
+Appliquer `migrate-import-reviews.sql` avant la mise à jour de l’API. La nouvelle table ne contient aucun tracé ni jeton. L’installation ne traite aucune séance rétroactivement.
+
+Les notifications, la synchronisation récente et le rattrapage annuel utilisent les mêmes règles pour une nouvelle référence Strava. En CSV, `linkManual: true` active les associations automatiques. Sans cette option ou avec `shareArchive`, une correspondance manuelle demande confirmation.
+
+- Même propriétaire, date locale, sport et distance à 5 % près de la saisie manuelle, avec un écart maximal de 1 000 m. La durée ne sert jamais de critère. Pas de rapprochement automatique sans distance, avec un GPX manuel ou si plusieurs candidats ou imports se disputent une saisie.
+- En cas de doute, `uncertain` compte les activités à vérifier, exclues des totaux. `GET /me/import-reviews` fournit les choix du membre et, pour un administrateur actif, ceux des membres qui publient leurs résumés. L’heure éventuelle reste réservée au propriétaire.
+- `POST /me/import-reviews/:id` accepte `{"action":"create"}`, `{"action":"ignore"}` ou `{"action":"update","candidate":{"id":"…","distance":5000,"has_route":0}}`. La distance et la présence du GPX servent à vérifier que la cible n’a pas changé. La transaction contrôle les droits, la liaison, le sport et le jour. Un conflit renvoie 409 et nécessite de recharger la liste.
+- Une association conserve l’identifiant NaTrack, les mentions « J’aime » et la durée connue si la nouvelle mesure manque. Un GPX manuel est retiré après choix explicite. Un refus vide les valeurs à importer et conserve une référence pour ne pas redemander la même activité.

@@ -1,5 +1,7 @@
 const { v4: uuid } = require("uuid");
 
+const { loadIndex, decision, queueReview, attach, archiveFields, registerReviews } = require("./import-reviews");
+
 const types = new Set(["run", "walk", "swim", "strength"]);
 const stravaTypes = new Map([
   ["Run", "run"], ["TrailRun", "run"], ["VirtualRun", "run"],
@@ -101,52 +103,61 @@ function fromStrava(activity) {
 
 // Never merge two different Strava IDs, even on identical laps.
 // CSV may fill missing times. Only verified API data can replace linked fields.
-async function importOne(db, userId, values, { linkManual, athleteId }) {
+async function importOne(db, userId, values, options, index, strengths) {
   const { date, distance, type, duration_s, strava_activity_id: externalId } = values;
   if (externalId) {
-    const [existing] = await db.query(
-      "SELECT id, duration_s FROM sessions WHERE user_id = ? AND strava_activity_id = ?",
-      [userId, externalId]
-    );
-    if (existing.length) {
-      if (athleteId) {
-        // Une réponse Strava incomplète ne doit pas effacer un temps connu.
+    const prior = index.linked.get(externalId);
+    if (prior) {
+      if (options.athleteId && !options.recover) {
         const patch = { ...values };
-        if (!duration_s && existing[0].duration_s) delete patch.duration_s;
+        if (!duration_s && prior.duration_s) delete patch.duration_s;
         const [result] = await db.query(
           "UPDATE sessions SET ? WHERE user_id = ? AND strava_activity_id = ?",
           [patch, userId, externalId]
         );
         return result.changedRows ? "updated" : "skipped";
       }
-      if (!duration_s || existing[0].duration_s) return "skipped";
-      await db.query("UPDATE sessions SET duration_s = ? WHERE id = ? AND user_id = ? AND duration_s IS NULL",
-        [duration_s, existing[0].id, userId]);
+      if (options.recover && (prior.type !== type || prior.date !== date)) return "skipped";
+      if (!duration_s || prior.duration_s) return "skipped";
+      await db.query("UPDATE sessions SET duration_s = ? WHERE id = ? AND user_id = ? AND COALESCE(duration_s,0) = 0",
+        [duration_s, prior.id, userId]);
       return "updated";
     }
-  }
-  // Les séances de renforcement ont toutes un métrage nul. Comparer leur durée.
-  const matchParams = [userId, date, type, distance];
-  if (type === "strength") matchParams.push(duration_s);
-  const [matches] = await db.query(
-    "SELECT id, duration_s, strava_activity_id FROM sessions WHERE user_id = ? AND date = ? AND type = ? AND distance = ?" +
-      (type === "strength" ? " AND duration_s = ?" : "") +
-      (externalId ? " AND strava_activity_id IS NULL" : "") + " LIMIT 2", matchParams
-  );
-  if (matches.length) {
-    const match = matches[0];
-    if (matches.length > 1 || match.strava_activity_id || (externalId && !linkManual)) return "skipped";
-    const patch = {};
-    if (duration_s && !match.duration_s) patch.duration_s = duration_s;
-    if (externalId) {
-      patch.strava_activity_id = externalId;
-      patch.team_route = null;
-      if (values.start_datetime) patch.start_datetime = values.start_datetime;
+    const match = decision(index, values, options);
+    if (match === "skipped") return match;
+    if (match === "review") {
+      await queueReview(db, userId, values, options, index);
+      return "uncertain";
     }
-    if (!Object.keys(patch).length) return "skipped";
-    await db.query("UPDATE sessions SET ? WHERE id = ? AND user_id = ? AND strava_activity_id IS NULL",
-      [patch, match.id, userId]);
-    return "updated";
+    if (match !== "create") {
+      if (!await attach(db, userId, values, match)) throw new Error("manual_session_changed");
+      return "updated";
+    }
+  } else {
+    // Réimport NaTrack sans référence externe. Ne jamais associer de compte.
+    // Sans mètres ni identifiant, conserver le nombre de renforcements du
+    // fichier par jour. Un second envoi du même fichier reste sans effet.
+    if (type === "strength") {
+      const occurrence = (strengths.get(date) || 0) + 1;
+      strengths.set(date, occurrence);
+      const [[{ count }]] = await db.query(
+        "SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND date = ? AND type = ? AND strava_activity_id IS NULL",
+        [userId, date, type]
+      );
+      if (count >= occurrence) return "skipped";
+    } else {
+      const [matches] = await db.query(
+        "SELECT id, duration_s, strava_activity_id FROM sessions WHERE user_id = ? AND date = ? AND type = ? AND distance = ? LIMIT 2",
+        [userId, date, type, distance]
+      );
+      if (matches.length) {
+        const match = matches[0];
+        if (matches.length > 1 || match.strava_activity_id || !duration_s || match.duration_s) return "skipped";
+        await db.query("UPDATE sessions SET duration_s = ? WHERE id = ? AND user_id = ? AND strava_activity_id IS NULL",
+          [duration_s, match.id, userId]);
+        return "updated";
+      }
+    }
   }
   await db.query("INSERT INTO sessions SET ?", { id: uuid(), user_id: userId, ...values });
   return "created";
@@ -181,20 +192,30 @@ async function importSessions(pool, userId, rows, options = {}) {
       );
       if (!linked.length) throw new Error("strava_disconnected");
     }
+    if (options.recover) totals.uncertain = 0;
+    const index = rows.some(r => r.strava_activity_id) && await loadIndex(db, userId, rows);
+    const processed = new Set();
+    const strengths = new Map();
     for (const row of rows) {
+      if (row.strava_activity_id) {
+        if (processed.has(row.strava_activity_id)) {
+          totals.skipped++;
+          continue;
+        }
+        processed.add(row.strava_activity_id);
+      }
       try {
-        let outcome = await importOne(db, userId, row, options);
+        let outcome = await importOne(db, userId, row, options, index, strengths);
         // Only a member's explicit file upload can supply the four team fields.
         // Never copy data from the private session or refresh it from a webhook.
-        if (options.shareArchive && !options.athleteId && row.strava_activity_id) {
-          const { date, type, distance, duration_s = null } = row;
+        if (options.shareArchive && !options.athleteId && row.strava_activity_id && outcome !== "uncertain") {
           const [published] = await db.query(
             "UPDATE sessions SET team_csv = ? WHERE user_id = ? AND strava_activity_id = ?",
-            [JSON.stringify({ date, type, distance, duration_s }), userId, row.strava_activity_id]
+            [archiveFields(row), userId, row.strava_activity_id]
           );
           if (published.changedRows && outcome === "skipped") outcome = "updated";
         }
-        totals[outcome]++;
+        totals[outcome] = (totals[outcome] || 0) + 1;
       } catch (error) {
         if (error.code !== "ER_DUP_ENTRY" || !row.strava_activity_id) throw error;
         totals.skipped++;
@@ -239,6 +260,7 @@ const publicSessionWhere = `COALESCE(u.is_bot, 0) = 0 AND u.tracker_active = 1
 
 function registerSessions(api, pool, auth, admin) {
   const handle = (fn) => (req, res, next) => fn(req, res).catch(next);
+  registerReviews(api, pool, auth, handle);
   const invalid = (res) => res.status(400).json({ error: "Séance invalide" });
   const missing = (res) => res.status(404).json({ error: "Séance introuvable" });
 
@@ -306,6 +328,7 @@ function registerSessions(api, pool, auth, admin) {
     }));
   }));
   api.delete("/me/team-imports", auth, handle(async (req, res) => {
+    await pool.query("UPDATE import_reviews SET team_csv = NULL WHERE user_id = ? AND team_csv IS NOT NULL", [req.user.id]);
     const [result] = await pool.query(
       "UPDATE sessions SET team_csv = NULL WHERE user_id = ? AND team_csv IS NOT NULL", [req.user.id]
     );

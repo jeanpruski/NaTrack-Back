@@ -1,7 +1,7 @@
 const { routePreviews, invalidateRoutes, samplesFromStreams, metricSplits } = require("./route-analysis");
 const { registerRouteAccess } = require("./route-access");
 const { randomUUID } = require("node:crypto");
-const { fromStrava, importSessions, lockImportOwner, stravaSport } = require("./sessions");
+const { fromStrava, importSessions, stravaSport } = require("./sessions");
 
 function stravaId(value) {
   if (typeof value !== "string" && !Number.isSafeInteger(value)) return null;
@@ -71,6 +71,12 @@ async function removeLinked(pool, account, id) {
         id,
       ]);
     }
+    await db.query(
+      `DELETE r FROM import_reviews r JOIN strava_accounts a ON a.user_id = r.user_id
+       WHERE r.user_id = ? AND r.external_id = ? AND a.athlete_id = ?
+       AND (r.athlete_id IS NULL OR r.athlete_id = a.athlete_id)`,
+      [account.user_id, id, account.athlete_id]
+    );
     await db.commit();
     return { removed: rows.length };
   } catch (error) {
@@ -177,65 +183,11 @@ async function yearActivities(account, year) {
   throw failure(502);
 }
 
-function planRecovery(local, incoming) {
-  const linked = new Map(local.filter((s) => s.external_id).map((s) => [s.external_id, s]));
-  const known = new Set(incoming.map((s) => s.strava_activity_id));
-  const uncertainDays = new Set(local.filter((s) => !known.has(s.external_id)).map((s) => s.date + s.type));
-  const plan = { create: [], complete: [], skipped: 0, uncertain: 0 };
-  for (const row of incoming) {
-    const prior = linked.get(row.strava_activity_id);
-    if (prior) {
-      if (prior.date !== row.date || prior.type !== row.type) plan.uncertain++;
-      else if (!prior.duration_s && row.duration_s) plan.complete.push(row);
-      else plan.skipped++;
-    } else if (uncertainDays.has(row.date + row.type)) {
-      // Saisie manuelle ou ancien identifiant le même jour. Ne jamais les relier par supposition.
-      plan.uncertain++;
-    } else {
-      plan.create.push(row);
-    }
-  }
-  return plan;
-}
-
 async function recoverYear(pool, account, year, adminId) {
   if (!Number.isInteger(year) || year < 1000 || year > new Date().getUTCFullYear() + 1) throw failure(400);
   const incoming = await yearActivities(account, year);
   invalidateRoutes(account.athlete_id);
-  const db = await pool.getConnection();
-  try {
-    await db.beginTransaction();
-    const userId = account.user_id;
-    await lockImportOwner(db, userId, adminId);
-    const [[link]] = await db.query(
-      "SELECT user_id FROM strava_accounts WHERE user_id = ? AND athlete_id = ? FOR UPDATE",
-      [userId, account.athlete_id]
-    );
-    if (!link) throw failure(401);
-    const [existing] = await db.query(
-      `SELECT DATE_FORMAT(date, '%Y-%m-%d') AS date, type, duration_s,
-         CAST(strava_activity_id AS CHAR) AS external_id FROM sessions WHERE user_id = ? FOR UPDATE`,
-      [userId]
-    );
-    const plan = planRecovery(existing, incoming);
-    for (const row of plan.complete) {
-      await db.query(
-        `UPDATE sessions SET duration_s = ? WHERE user_id = ? AND strava_activity_id = ?
-         AND date = ? AND type = ? AND (duration_s IS NULL OR duration_s = 0)`,
-        [row.duration_s, userId, row.strava_activity_id, row.date, row.type]
-      );
-    }
-    for (const row of plan.create) {
-      await db.query("INSERT INTO sessions SET ?", { id: randomUUID(), user_id: userId, ...row });
-    }
-    await db.commit();
-    return { created: plan.create.length, updated: plan.complete.length, skipped: plan.skipped, uncertain: plan.uncertain };
-  } catch (error) {
-    await db.rollback();
-    throw error;
-  } finally {
-    db.release();
-  }
+  return importSessions(pool, account.user_id, incoming, { athleteId: account.athlete_id, adminId, recover: true });
 }
 
 async function syncRecent(pool, account, adminId) {
@@ -318,7 +270,8 @@ function registerStravaActivities(
         const result = await withAccount(linked.athlete_id, userId, (account) => fn(account, id, req));
         res.json(result);
       } catch (error) {
-        const status = { 400: 400, 401: 409, 403: 409, 404: 404, 429: 429 }[error.status] || 502;
+        const status = error.message === "strava_disconnected" ? 409 :
+          { 400: 400, 401: 409, 403: 409, 404: 404, 429: 429 }[error.status] || 502;
         res.status(status).json({ error: "strava_activity_error" });
       }
     };
@@ -409,4 +362,4 @@ function registerStravaActivities(
   }
 }
 
-module.exports = { registerStravaActivities, readEvent, routeData, reconcile, yearActivities, planRecovery, recoverYear };
+module.exports = { registerStravaActivities, readEvent, routeData, reconcile, yearActivities, recoverYear };
