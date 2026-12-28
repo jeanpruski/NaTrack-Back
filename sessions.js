@@ -1,0 +1,386 @@
+const { v4: uuid } = require("uuid");
+
+const types = new Set(["run", "walk", "swim", "strength"]);
+const stravaTypes = new Map([
+  ["Run", "run"], ["TrailRun", "run"], ["VirtualRun", "run"],
+  ["Walk", "walk"], ["Hike", "walk"], ["Swim", "swim"],
+  ["WeightTraining", "strength"], ["Workout", "strength"],
+]);
+
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\d$/.test(value) || value < "1000-01-01") return false;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function positive(value) {
+  return ["string", "number"].includes(typeof value) && Number.isFinite(+value) && +value > 0;
+}
+
+function secondsFromSpeed(meters, kmh) {
+  if (!positive(meters) || !positive(kmh)) return null;
+  const seconds = Math.round((Number(meters) * 3.6) / Number(kmh));
+  return seconds > 0 && seconds <= 4294967295 ? seconds : null;
+}
+
+// Whitelist fields for both full inserts and partial updates.
+function sessionFields(body, partial = false, current = {}) {
+  if (!body || typeof body !== "object") return null;
+  const result = {};
+  if (!partial || body.date !== undefined) {
+    if (!validDate(body.date)) return null;
+    result.date = body.date;
+  }
+  if (!partial || body.type !== undefined) {
+    const type = String(body.type ?? "swim").trim().toLowerCase();
+    if (!types.has(type)) return null;
+    result.type = type;
+  }
+  const strength = (result.type || current.type) === "strength";
+  if (strength) {
+    if (body.distance != null && body.distance !== 0 && body.distance !== "0") return null;
+    if (!partial || result.type || body.distance !== undefined) result.distance = 0;
+  } else if (!partial || body.distance !== undefined || current.type === "strength") {
+    if (!positive(body.distance)) return null;
+    result.distance = Number(body.distance);
+  }
+  const missingTime = body.duration_s == null || body.duration_s === "" ||
+    ((body.duration_s === 0 || body.duration_s === "0") && (result.type || current.type) === "run");
+  if (!strength && missingTime && body.speed_kmh != null && body.speed_kmh !== "") {
+    const calculated = secondsFromSpeed(result.distance ?? current.distance, body.speed_kmh);
+    if (calculated || !partial) result.duration_s = calculated;
+  } else if (body.duration_s !== undefined) {
+    const seconds = missingTime ? null : body.duration_s;
+    if (seconds !== null && (!positive(seconds) || !Number.isInteger(+seconds) || +seconds > 4294967295)) return null;
+    result.duration_s = seconds === null ? null : Number(seconds);
+  }
+  if (strength && !(body.duration_s === undefined ? current.duration_s : result.duration_s)) return null;
+  return Object.keys(result).length ? result : null;
+}
+
+function importFields(body) {
+  const values = sessionFields(body);
+  if (!values || !body.type) return null;
+  if (body.strava_activity_id != null) {
+    const id = String(body.strava_activity_id);
+    if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) return null;
+    values.strava_activity_id = id;
+    if (body.start_datetime != null) {
+      const dt = body.start_datetime;
+      if (typeof dt !== "string" || !/^\d{4}-\d\d-\d\d ([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(dt)
+          || dt.slice(0, 10) !== values.date) return null;
+      values.start_datetime = dt;
+    }
+  }
+  return values;
+}
+
+function stravaSport(activity) {
+  return stravaTypes.get(activity.sport_type || activity.type);
+}
+
+function fromStrava(activity) {
+  const type = stravaSport(activity);
+  const local = activity.start_date_local || activity.start_date;
+  if (!type || typeof local !== "string" || !(activity.id_str || activity.id)) return null;
+  const row = importFields({
+    type,
+    date: local.slice(0, 10),
+    distance: type === "strength" ? 0 : Math.round(activity.distance),
+    start_datetime: local.slice(0, 19).replace("T", " "),
+    duration_s: type === "strength"
+      ? activity.elapsed_time || activity.moving_time || null
+      : activity.moving_time || activity.elapsed_time || secondsFromSpeed(activity.distance, activity.average_speed * 3.6),
+    strava_activity_id: activity.id_str || activity.id,
+  });
+  if (row && typeof activity.name === "string") {
+    row.strava_name = Array.from(activity.name.trim()).slice(0, 255).join("") || null;
+  }
+  return row;
+}
+
+// Never merge two different Strava IDs, even on identical laps.
+// CSV may fill missing times. Only verified API data can replace linked fields.
+async function importOne(db, userId, values, { linkManual, athleteId }) {
+  const { date, distance, type, duration_s, strava_activity_id: externalId } = values;
+  if (externalId) {
+    const [existing] = await db.query(
+      "SELECT id, duration_s FROM sessions WHERE user_id = ? AND strava_activity_id = ?",
+      [userId, externalId]
+    );
+    if (existing.length) {
+      if (athleteId) {
+        // Une réponse Strava incomplète ne doit pas effacer un temps connu.
+        const patch = { ...values };
+        if (!duration_s && existing[0].duration_s) delete patch.duration_s;
+        const [result] = await db.query(
+          "UPDATE sessions SET ? WHERE user_id = ? AND strava_activity_id = ?",
+          [patch, userId, externalId]
+        );
+        return result.changedRows ? "updated" : "skipped";
+      }
+      if (!duration_s || existing[0].duration_s) return "skipped";
+      await db.query("UPDATE sessions SET duration_s = ? WHERE id = ? AND user_id = ? AND duration_s IS NULL",
+        [duration_s, existing[0].id, userId]);
+      return "updated";
+    }
+  }
+  // Les séances de renforcement ont toutes un métrage nul. Comparer leur durée.
+  const matchParams = [userId, date, type, distance];
+  if (type === "strength") matchParams.push(duration_s);
+  const [matches] = await db.query(
+    "SELECT id, duration_s, strava_activity_id FROM sessions WHERE user_id = ? AND date = ? AND type = ? AND distance = ?" +
+      (type === "strength" ? " AND duration_s = ?" : "") +
+      (externalId ? " AND strava_activity_id IS NULL" : "") + " LIMIT 2", matchParams
+  );
+  if (matches.length) {
+    const match = matches[0];
+    if (matches.length > 1 || match.strava_activity_id || (externalId && !linkManual)) return "skipped";
+    const patch = {};
+    if (duration_s && !match.duration_s) patch.duration_s = duration_s;
+    if (externalId) {
+      patch.strava_activity_id = externalId;
+      patch.team_route = null;
+      if (values.start_datetime) patch.start_datetime = values.start_datetime;
+    }
+    if (!Object.keys(patch).length) return "skipped";
+    await db.query("UPDATE sessions SET ? WHERE id = ? AND user_id = ? AND strava_activity_id IS NULL",
+      [patch, match.id, userId]);
+    return "updated";
+  }
+  await db.query("INSERT INTO sessions SET ?", { id: uuid(), user_id: userId, ...values });
+  return "created";
+}
+
+async function importSessions(pool, userId, rows, options = {}) {
+  const db = await pool.getConnection();
+  const totals = { created: 0, updated: 0, skipped: 0 };
+  try {
+    await db.beginTransaction();
+    // Serialize a CSV batch and webhook retries for the same athlete.
+    const [users] = await db.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
+    if (!users.length) throw new Error("unknown_user");
+    if (options.athleteId) {
+      const [linked] = await db.query(
+        "SELECT user_id FROM strava_accounts WHERE user_id = ? AND athlete_id = ? FOR UPDATE",
+        [userId, options.athleteId]
+      );
+      if (!linked.length) throw new Error("strava_disconnected");
+    }
+    for (const row of rows) {
+      try {
+        let outcome = await importOne(db, userId, row, options);
+        // Only a member's explicit file upload can supply the four team fields.
+        // Never copy data from the private session or refresh it from a webhook.
+        if (options.shareArchive && !options.athleteId && row.strava_activity_id) {
+          const { date, type, distance, duration_s = null } = row;
+          const [published] = await db.query(
+            "UPDATE sessions SET team_csv = ? WHERE user_id = ? AND strava_activity_id = ?",
+            [JSON.stringify({ date, type, distance, duration_s }), userId, row.strava_activity_id]
+          );
+          if (published.changedRows && outcome === "skipped") outcome = "updated";
+        }
+        totals[outcome]++;
+      } catch (error) {
+        if (error.code !== "ER_DUP_ENTRY" || !row.strava_activity_id) throw error;
+        totals.skipped++;
+      }
+    }
+    await db.commit();
+    return totals;
+  } catch (error) {
+    await db.rollback();
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+// Only the dedicated manual form can attach a route. The GPX itself stays on the device.
+function manualFields(body, current) {
+  const routeOnly = current && body?.team_route !== undefined &&
+    Object.keys(body).every((key) => key === "team_route" || key === "share_route");
+  const values = routeOnly ? {} : sessionFields(body, !!current, current);
+  if (!values) return null;
+  const points = body.team_route;
+  if (current?.strava_activity_id) return points === undefined ? values : null;
+  if (points === null || (current?.has_route && values.type === "strength")) {
+    values.team_route = null;
+  } else if (points !== undefined) {
+    if ((values.type || current?.type) === "strength" || body.share_route !== true ||
+        !Array.isArray(points) || points.length < 2 || points.length > 1800) return null;
+    const valid = points.every((pair) => Array.isArray(pair) && pair.length === 2 &&
+      pair.every(Number.isFinite) && Math.abs(pair[0]) <= 90 && Math.abs(pair[1]) <= 180);
+    if (!valid) return null;
+    const clean = points.map((pair) => pair.map((n) => Math.round(n * 1e5) / 1e5));
+    if (clean.every(([y, x]) => y === clean[0][0] && x === clean[0][1])) return null;
+    values.team_route = JSON.stringify(clean);
+  }
+  return values;
+}
+
+// Même périmètre pour le fil, les profils, les totaux et les mentions « J’aime ».
+const publicSessionWhere = `COALESCE(u.is_bot, 0) = 0 AND u.tracker_active = 1
+  AND (s.strava_activity_id IS NULL OR u.publish_synced_stats = 1)`;
+
+function registerSessions(api, pool, auth, admin) {
+  const handle = (fn) => (req, res, next) => fn(req, res).catch(next);
+  const invalid = (res) => res.status(400).json({ error: "Séance invalide" });
+  const missing = (res) => res.status(404).json({ error: "Séance introuvable" });
+
+  const list = (scope) => handle(async (req, res) => {
+    const { type, from, to } = req.query;
+    const userId = scope === "self" ? req.user.id : req.params.userId || req.query.user_id;
+    if ((type && !types.has(type)) || (from && !validDate(from)) || (to && !validDate(to))) return invalid(res);
+    const where = [];
+    const params = [];
+    const own = scope === "self" || (scope === "admin" && String(userId) === String(req.user.id));
+    if (!own) where.push(publicSessionWhere);
+    res.set("Cache-Control", own ? "private, no-store" : "no-store");
+    for (const [clause, value] of [["s.user_id = ?", userId], ["s.type = ?", type], ["s.date >= ?", from], ["s.date <= ?", to]]) {
+      if (value) {
+        if (typeof value !== "string" && typeof value !== "number") return invalid(res);
+        where.push(clause);
+        params.push(value);
+      }
+    }
+    const source = " FROM sessions s JOIN users u ON u.id = s.user_id WHERE " + where.join(" AND ");
+    const limit = Math.min(200, Math.max(0, parseInt(req.query.limit, 10) || 0));
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    // Les heures, le titre et la référence externe ne quittent jamais la vue du propriétaire.
+    const ownerColumns = own ? `
+        DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
+        DATE_FORMAT(s.start_datetime, '%Y-%m-%d %H:%i:%s') AS start_datetime,
+        s.strava_name, CAST(s.strava_activity_id AS CHAR) AS strava_activity_id,
+        (u.tracker_active = 1 AND u.publish_synced_stats = 1) AS summary_public,` : "";
+    const [rows] = await pool.query(
+      `SELECT s.id, DATE_FORMAT(s.date, '%Y-%m-%d') AS date,
+        s.distance, s.duration_s, s.type, s.user_id, u.name AS user_name, u.is_bot,
+        (s.team_route IS NOT NULL AND s.strava_activity_id IS NULL) AS has_route,
+        (s.strava_activity_id IS NOT NULL) AS synced,${ownerColumns}
+        (SELECT COUNT(*) FROM session_likes l WHERE l.session_id = s.id) AS likes_count` +
+        source + " ORDER BY s.date, s.created_at, s.id" + (limit ? " LIMIT ? OFFSET ?" : ""),
+      limit ? [...params, limit, (page - 1) * limit] : params
+    );
+    if (!limit) return res.json(rows);
+    const [[{ total }]] = await pool.query("SELECT COUNT(*) AS total" + source, params);
+    res.json({ rows, page, limit, total });
+  });
+  api.put("/me/sync-visibility", auth, handle(async (req, res) => {
+    const published = req.body?.published;
+    if (typeof published !== "boolean") return res.status(400).json({ error: "Visibilité invalide" });
+    const [result] = await pool.query(
+      `UPDATE users SET publish_synced_stats = ?
+       WHERE id = ? AND tracker_active = 1 AND COALESCE(is_bot,0) = 0`,
+      [published, req.user.id]
+    );
+    if (!result.affectedRows) return res.status(403).json({ error: "Membre inactif" });
+    res.json({ published });
+  }));
+  api.get("/team/imports", auth, handle(async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const [rows] = await pool.query(
+      `SELECT s.id, s.user_id, owner.name AS user_name, s.team_csv FROM sessions s
+       JOIN users owner ON owner.id = s.user_id AND owner.tracker_active = 1 AND COALESCE(owner.is_bot,0) = 0
+       JOIN users viewer ON viewer.id = ? AND viewer.tracker_active = 1 AND COALESCE(viewer.is_bot,0) = 0
+       WHERE s.team_csv IS NOT NULL AND s.strava_activity_id IS NOT NULL AND owner.publish_synced_stats = 0`,
+      [req.user.id]
+    );
+    res.json(rows.map(({ id, user_id, user_name, team_csv }) => {
+      const { date, type, distance, duration_s } = JSON.parse(team_csv);
+      return { id, user_id, user_name, date, type, distance, duration_s, from_archive: true };
+    }));
+  }));
+  api.delete("/me/team-imports", auth, handle(async (req, res) => {
+    const [result] = await pool.query(
+      "UPDATE sessions SET team_csv = NULL WHERE user_id = ? AND team_csv IS NOT NULL", [req.user.id]
+    );
+    res.json({ withdrawn: result.affectedRows });
+  }));
+  api.get("/sessions/:id/team-route", auth, handle(async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const [[row]] = await pool.query(
+      `SELECT s.team_route FROM sessions s
+       JOIN users owner ON owner.id = s.user_id AND owner.tracker_active = 1 AND COALESCE(owner.is_bot,0) = 0
+       JOIN users viewer ON viewer.id = ? AND viewer.tracker_active = 1 AND COALESCE(viewer.is_bot,0) = 0
+       WHERE s.id = ? AND s.strava_activity_id IS NULL AND s.team_route IS NOT NULL`,
+      [req.user.id, req.params.id]
+    );
+    if (!row) return missing(res);
+    res.json({ points: JSON.parse(row.team_route) });
+  }));
+  api.get("/sessions", list("public"));
+  api.get("/users/:userId/sessions/public", list("public"));
+  api.get("/me/sessions", auth, list("self"));
+  api.get("/users/:userId/sessions", auth, admin, list("admin"));
+
+  for (const [base, ...guards] of [["/me/sessions", auth], ["/users/:userId/sessions", auth, admin]]) {
+    const owner = (req) => req.params.userId || req.user.id;
+    const filter = (req) => " WHERE id = ? AND user_id = ?" +
+      (String(owner(req)) === String(req.user.id) ? "" : " AND strava_activity_id IS NULL");
+
+    api.post(base, ...guards, handle(async (req, res) => {
+      const fields = manualFields(req.body);
+      if (!fields) return invalid(res);
+      const id = req.body.id || uuid();
+      if (typeof id !== "string" || id.length > 36) return invalid(res);
+      const row = { id, user_id: owner(req), ...fields };
+      await pool.query("INSERT INTO sessions SET ?", row);
+      delete row.team_route;
+      res.status(201).json(row);
+    }));
+
+    api.post(base + "/import", ...guards, handle(async (req, res) => {
+      const rows = req.body?.rows;
+      if (!Array.isArray(rows) || !rows.length || rows.length > 200) return invalid(res);
+      const values = rows.map(importFields);
+      if (values.some((v) => !v)) return invalid(res);
+      if (String(owner(req)) !== String(req.user.id) && values.some((v) => v.strava_activity_id)) {
+        return res.status(403).json({ error: "Import Strava réservé au propriétaire" });
+      }
+      const shareArchive = req.body.shareArchive === true;
+      if (shareArchive) {
+        if (req.body.linkManual || values.some((v) => !v.strava_activity_id)) return invalid(res);
+        const [[member]] = await pool.query(
+          "SELECT id FROM users WHERE id = ? AND tracker_active = 1 AND COALESCE(is_bot,0) = 0 AND publish_synced_stats = 0", [req.user.id]
+        );
+        if (!member) return res.status(403).json({ error: "Partage réservé aux membres de l’équipe" });
+      }
+      res.json(await importSessions(pool, owner(req), values, { linkManual: req.body.linkManual === true, shareArchive }));
+    }));
+
+    api.put(base + "/:id", ...guards, handle(async (req, res) => {
+      const db = await pool.getConnection();
+      const params = [req.params.id, owner(req)];
+      try {
+        await db.beginTransaction();
+        // Valider les modifications partielles avec le sport et la durée réellement enregistrés.
+        const [[current]] = await db.query(
+          "SELECT type, distance, duration_s, strava_activity_id, team_route IS NOT NULL AS has_route FROM sessions" + filter(req) + " FOR UPDATE", params
+        );
+        const fields = current && manualFields(req.body, current);
+        if (!fields) {
+          await db.rollback();
+          return current ? invalid(res) : missing(res);
+        }
+        await db.query("UPDATE sessions SET ?" + filter(req), [fields, ...params]);
+        await db.commit();
+        delete fields.team_route;
+        res.json({ id: req.params.id, user_id: owner(req), ...fields });
+      } catch (error) {
+        await db.rollback();
+        throw error;
+      } finally {
+        db.release();
+      }
+    }));
+
+    api.delete(base + "/:id", ...guards, handle(async (req, res) => {
+      const [result] = await pool.query("DELETE FROM sessions" + filter(req), [req.params.id, owner(req)]);
+      if (!result.affectedRows) return missing(res);
+      res.status(204).end();
+    }));
+  }
+}
+
+module.exports = { publicSessionWhere, manualFields, registerSessions, stravaSport, fromStrava, importFields, importSessions, sessionFields };

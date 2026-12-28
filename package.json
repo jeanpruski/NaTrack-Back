@@ -4,7 +4,10 @@
   "description": "",
   "main": "app.js",
   "scripts": {
-    "start": "node app.js"
+    "start": "node app.js",
+    "backup": "node backup-db.js",
+    "team": "node configure-team.js",
+    "purge-bots": "node purge-bots.js"
   },
   "keywords": [],
   "author": "",

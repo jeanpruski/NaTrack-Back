@@ -1,0 +1,193 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { sessionFields, importFields, fromStrava } = require("./sessions");
+
+const activity = {
+  id_str: "12345678901234567",
+  type: "Run",
+  distance: 5250.4,
+  start_date_local: "2026-03-08T00:15:34Z",
+  start_date: "2026-03-07T23:15:34Z",
+  moving_time: 2700,
+  elapsed_time: 3000,
+};
+test("Strava utilise le sport précis, la date locale, les mètres et le temps de déplacement", () => {
+  for (const [sport_type, type] of Object.entries({
+    Run: "run",
+    VirtualRun: "run",
+    TrailRun: "run",
+    Walk: "walk",
+    Hike: "walk",
+    Swim: "swim",
+  })) {
+    assert.deepEqual(fromStrava({ ...activity, sport_type }), {
+      date: "2026-03-08",
+      start_datetime: "2026-03-08 00:15:34",
+      distance: 5250,
+      duration_s: 2700,
+      strava_activity_id: activity.id_str,
+      type,
+    });
+  }
+  assert.equal(fromStrava({ ...activity, type: "Walk", moving_time: 0 }).duration_s, 3000);
+  assert.equal(fromStrava({ ...activity, type: "Ride" }), null);
+  assert.equal(fromStrava({ ...activity, distance: 0 }), null);
+});
+test("création, mise à jour partielle et validation des imports", () => {
+  const row = { date: "2026-01-03", type: "walk", distance: 4000 };
+  assert.deepEqual(sessionFields(row), row);
+  assert.deepEqual(sessionFields({ duration_s: null }, true), { duration_s: null });
+  assert.equal(sessionFields({ date: "2025-02-29" }, true), null);
+  assert.equal(sessionFields({ ...row, type: "bike" }), null);
+  for (const duration_s of [-1, 0, 0.1, "xx", true]) {
+    assert.equal(sessionFields({ ...row, duration_s }), null);
+  }
+  assert.equal(importFields({ ...row, strava_activity_id: "bad" }), null);
+  assert.equal(
+    importFields({ ...row, strava_activity_id: "1", start_datetime: "2026-01-03 25:00:00" }),
+    null
+  );
+});
+test("renforcement chronométré sans mètres, y compris les changements de sport", () => {
+  const row = { date: "2026-09-10", type: "strength", duration_s: 2100 };
+  assert.deepEqual(sessionFields(row), { ...row, distance: 0 });
+  assert.equal(sessionFields({ ...row, distance: 10 }), null);
+  assert.equal(sessionFields({ ...row, duration_s: null }), null);
+  assert.equal(sessionFields({ ...row, duration_s: 0 }), null);
+  assert.equal(sessionFields({ duration_s: null }, true, row), null);
+  assert.equal(sessionFields({ type: "run" }, true, row), null);
+  assert.equal(sessionFields({ type: "strength" }, true, { type: "run", duration_s: null }), null);
+  assert.deepEqual(sessionFields({ type: "strength" }, true, { type: "walk", duration_s: 900 }), {
+    type: "strength",
+    distance: 0,
+  });
+  assert.deepEqual(sessionFields({ type: "run", distance: 4000 }, true, row), {
+    type: "run",
+    distance: 4000,
+  });
+  assert.deepEqual(sessionFields({ date: "2026-09-11" }, true, row), { date: "2026-09-11" });
+  assert.equal(importFields({ ...row, distance: 0 }).duration_s, 2100);
+});
+
+test("Strava WeightTraining inclut le repos et ignore les distances GPS parasites", () => {
+  const session = { ...activity, sport_type: "WeightTraining" };
+  assert.deepEqual(fromStrava(session), {
+    date: "2026-03-08",
+    start_datetime: "2026-03-08 00:15:34",
+    distance: 0,
+    duration_s: 3000,
+    strava_activity_id: activity.id_str,
+    type: "strength",
+  });
+  assert.equal(fromStrava({ ...session, distance: undefined, elapsed_time: 0 }).duration_s, 2700);
+  assert.equal(fromStrava({ ...session, distance: 0, elapsed_time: 0, moving_time: 0 }), null);
+  assert.deepEqual(fromStrava({ ...activity, sport_type: "Workout", distance: 0 }), fromStrava(session));
+  assert.deepEqual(fromStrava({ ...activity, type: "Workout", moving_time: 0 }), fromStrava(session));
+  assert.equal(fromStrava({ ...activity, type: "Workout", sport_type: "Yoga" }), null);
+  assert.equal(fromStrava({ ...activity, sport_type: "Workout", elapsed_time: 0, moving_time: 0 }), null);
+});
+test("course sans chrono, vitesse en km/h et vitesse Strava en mètres par seconde", () => {
+  const run = { type: "run", distance: 5000, date: "2026-03-30" };
+  assert.deepEqual(sessionFields(run), run);
+  assert.equal(sessionFields({ ...run, duration_s: 0 }).duration_s, null);
+  assert.equal(sessionFields({ ...run, speed_kmh: 10 }).duration_s, 1800);
+  assert.equal(sessionFields({ ...run, duration_s: 1900, speed_kmh: 10 }).duration_s, 1900);
+  assert.deepEqual(sessionFields({ speed_kmh: 12 }, true, run), { duration_s: 1500 });
+  assert.equal(sessionFields({ ...run, speed_kmh: 0 }).duration_s, null);
+  assert.equal(sessionFields({ ...run, speed_kmh: 0.0000001 }).duration_s, null);
+  const remote = { ...activity, distance: 5000, moving_time: 0, elapsed_time: null };
+  assert.equal(fromStrava(remote).duration_s, null);
+  assert.equal(fromStrava({ ...remote, average_speed: 2.5 }).duration_s, 2000);
+});
+
+test("une mise à jour Strava sans mesure ne supprime pas le temps déjà connu", async () => {
+  const { importSessions } = require("./sessions");
+  let updated;
+  const db = {
+    beginTransaction() {},
+    commit() {},
+    rollback() {},
+    release() {},
+    async query(sql, params) {
+      if (sql.startsWith("SELECT")) return [[{ id: "s", duration_s: 1800 }]];
+      assert.match(sql, /^UPDATE sessions/);
+      updated = params[0];
+      return [{ changedRows: 1 }];
+    },
+  };
+  const row = fromStrava({ ...activity, moving_time: 0, elapsed_time: null });
+  await importSessions({ getConnection: async () => db }, "u", [row], { athleteId: 1 });
+  assert.equal(Object.hasOwn(updated, "duration_s"), false);
+  assert.equal(updated.distance, 5250);
+});
+
+test("les tracés d’équipe exigent des coordonnées valides et un partage explicite hors Strava", () => {
+  const { manualFields } = require("./sessions");
+  const points = [[48.123456, 2.5], [48.3, 2.6]];
+  const data = { type: "walk", date: "2026-02-01", distance: 500, team_route: points, share_route: true };
+  assert.deepEqual(JSON.parse(manualFields(data).team_route), [[48.12346, 2.5], [48.3, 2.6]]);
+  assert.equal(manualFields({ ...data, share_route: false }), null);
+  assert.equal(manualFields(data, { strava_activity_id: "123" }), null);
+  assert.equal(manualFields({ team_route: null }, { type: "walk" }).team_route, null);
+  assert.equal(manualFields({ type: "strength", duration_s: 20 }, { type: "run", has_route: true }).team_route, null);
+  for (const team_route of [[], [points[0]], [[0, 0], [91, 0]], [[0, 0], [0, 0]], Array(1801).fill([0, 0])])
+    assert.equal(manualFields({ ...data, team_route }), null);
+  assert.equal(importFields(data).team_route, undefined);
+});
+
+test("un dépôt volontaire ne partage que les quatre valeurs du fichier, même si la séance existe", async () => {
+  const { importSessions } = require("./sessions");
+  const shared = [];
+  const db = {
+    beginTransaction() {}, commit() {}, rollback() {}, release() {},
+    async query(sql, params) {
+      if (sql.startsWith("SELECT id FROM users")) return [[{ id: "membre" }]];
+      if (sql.startsWith("SELECT user_id FROM strava_accounts")) return [[{ user_id: "membre" }]];
+      if (sql.startsWith("SELECT id, duration_s")) return [[{ id: "a", duration_s: 7200 }]];
+      if (sql.startsWith("UPDATE sessions SET team_csv")) shared.push(params);
+      else assert.ok(sql.startsWith("UPDATE sessions SET ?"));
+      return [{ changedRows: 1 }];
+    },
+  };
+  const upload = (options) => importSessions({ getConnection: async () => db }, "membre",
+    [fromStrava({ ...activity, sport_type: "Workout", name: "Titre privé" })], options);
+  await upload({});
+  await upload({ athleteId: 10, shareArchive: true });
+  assert.equal(shared.length, 0);
+  assert.equal((await upload({ shareArchive: true })).updated, 1);
+  assert.equal(shared.length, 1);
+  const [snapshot, owner, external] = shared[0];
+  assert.deepEqual(JSON.parse(snapshot), {
+    date: activity.start_date_local.slice(0, 10), type: "strength", distance: 0, duration_s: activity.elapsed_time
+  });
+  assert.equal(owner, "membre");
+  assert.equal(external, activity.id_str);
+});
+
+test("la vue publique et la vue administrateur ne sélectionnent que les résumés autorisés", async () => {
+  const { registerSessions, publicSessionWhere } = require("./sessions");
+  const routes = new Map();
+  const api = Object.fromEntries(["get", "put", "post", "delete"].map(method =>
+    [method, (url, ...handlers) => routes.set(method + url, handlers.at(-1))]));
+  const queries = [];
+  registerSessions(api, { query: async (sql, params) => {
+    queries.push({ sql, params });
+    return [sql.startsWith("UPDATE") ? { affectedRows: 1 } : []];
+  } });
+  const res = { set() {}, json() {}, status(code) { this.code = code; return this; } };
+  const req = { query: {}, params: { userId: "other" }, user: { id: "me" } };
+  for (const url of ["/sessions", "/users/:userId/sessions/public", "/users/:userId/sessions"]) {
+    await routes.get("get" + url)(req, res);
+    const { sql } = queries.pop();
+    assert.ok(sql.includes(publicSessionWhere));
+    assert.doesNotMatch(sql, /start_datetime|created_at AS|AS created_at|strava_name|AS strava_activity_id|polyline/i);
+  }
+  await routes.get("get/me/sessions")(req, res);
+  assert.match(queries.pop().sql, /AS strava_activity_id/);
+  const update = routes.get("put/me/sync-visibility");
+  await update({ ...req, body: { published: "false" } }, res);
+  assert.equal(res.code, 400);
+  assert.equal(queries.length, 0);
+  await update({ ...req, body: { published: false, user_id: "other" } }, res);
+  assert.deepEqual(queries.pop().params, [false, "me"]);
+});
