@@ -24,6 +24,14 @@ gzip -dc natrack.sql.gz | mariadb -u utilisateur_test -p natrack_test
 
 Comparer les effectifs et distances par personne et par sport. La requête `SELECT COUNT(*) FROM users WHERE is_bot = 1` doit renvoyer zéro sur la base restaurée. L’export de l’API publique ne contient ni les tables privées ni les liaisons Strava. Il ne suffit pas pour une restauration complète.
 
+## Mon compte
+
+Après la sauvegarde, appliquer `migrate-account.sql` dans la base NaTrack avant de redémarrer l’API avec `account.js` et `app.js`. Cette migration peut être relancée. Le nom, le sport et la paire restent dans `users`. La table complémentaire est alimentée uniquement à la sauvegarde des réglages. Les anciens jetons restent valides jusqu’à leur expiration ou au changement de mot de passe.
+
+- `PUT /me/profile` prend le nom affiché, `preferred_sport`, `avatar_public` et éventuellement `photo` (JPEG réduit en data URL, null pour retirer). Le premier changement fige le chemin du bilan. Seul le propriétaire voit la photo par défaut. Une photo publiée est servie par `GET /users/:userId/avatar/:version` tant que le profil est actif et le partage maintenu.
+- `PUT /me/shoes` prend `shoe_name`, `shoe_start_date`, `shoe_target_km` et `shoe_initial_m` (mètres antérieurs à la date). `{"clear":true}` retire la paire sans modifier les séances. Le compteur ajoute les courses depuis la date incluse au kilométrage initial.
+- `PUT /me/password` vérifie `currentPassword` puis enregistre `newPassword` (12 caractères minimum, 72 octets maximum). La réponse contient le nouveau jeton pour l’appareil courant. Les anciennes sessions sont révoquées. Ces trois routes sont limitées au titulaire, y compris pour un administrateur.
+
 ## Retrait définitif des bots
 
 Désactiver les deux tâches cron `bot-daily.js` et `bot-challenges-daily.js` ainsi que leurs éventuelles copies. Les fichiers fournis sont inactifs. Pendant la maintenance, après avoir vérifié la sauvegarde, lancer la simulation.

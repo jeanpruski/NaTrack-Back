@@ -7,7 +7,7 @@ const cors = require("cors");
 const { v4: uuidv4 } = require("uuid");
 const mysql = require("mysql2/promise");
 const jwt = require("jsonwebtoken");
-const bcrypt = require("bcryptjs");
+const { registerAccount, sessionActive } = require("./account");
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -72,12 +72,12 @@ function getBearerToken(req) {
 
 function signToken(user) {
   if (!JWT_SECRET) return null;
-  return jwt.sign({ id: user.id, role: user.role, email: user.email }, JWT_SECRET, {
+  return jwt.sign({ id: user.id, role: user.role, email: user.email, version: Number(user.auth_version || 0) }, JWT_SECRET, {
     expiresIn: "14d",
   });
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   try {
     const token = getBearerToken(req);
     if (!token) return res.status(401).json({ error: "unauthorized" });
@@ -85,9 +85,14 @@ function requireAuth(req, res, next) {
     const payload = jwt.verify(token, JWT_SECRET);
     if (!payload.id) return res.status(401).json({ error: "unauthorized" });
     req.user = payload;
-    return next();
-  } catch (e) {
+  } catch {
     return res.status(401).json({ error: "unauthorized" });
+  }
+  try {
+    if (!await sessionActive(pool, req.user)) return res.status(401).json({ error: "unauthorized" });
+    next();
+  } catch (error) {
+    next(error);
   }
 }
 
@@ -310,55 +315,8 @@ api.get("/health", async (_req, res) => {
   }
 });
 
-// Login email/mot de passe
-api.post("/auth/login", async (req, res) => {
-  try {
-    const { email, password } = req.body || {};
-    if (!email || !password) return res.status(400).json({ error: "missing_credentials" });
+registerAccount(api, pool, requireAuth, signToken);
 
-    const [rows] = await pool.query(
-      "SELECT id, email, name, description, avg_distance_m, role, password_hash, shoe_name, preferred_sport, tracker_active, publish_synced_stats, is_bot, " +
-        "DATE_FORMAT(shoe_start_date, '%Y-%m-%d') AS shoe_start_date, " +
-        "shoe_target_km FROM users WHERE email = ? LIMIT 1",
-      [String(email).trim().toLowerCase()]
-    );
-
-    const user = rows?.[0];
-    if (!user) return res.status(401).json({ error: "invalid_credentials" });
-
-    if (user.is_bot) return res.status(403).json({ error: "bot_account" });
-
-    const ok = await bcrypt.compare(String(password), user.password_hash);
-    if (!ok) return res.status(401).json({ error: "invalid_credentials" });
-
-    const token = signToken(user);
-    if (!token) return res.status(500).json({ error: "missing_jwt_secret" });
-
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        preferred_sport: user.preferred_sport,
-        tracker_active: !!user.tracker_active,
-        publish_synced_stats: !!user.tracker_active && !!user.publish_synced_stats,
-        avg_distance_m: user.avg_distance_m ?? null,
-        description: user.description || null,
-        role: user.role,
-        is_bot: !!user.is_bot,
-        shoe_name: user.shoe_name || null,
-        shoe_start_date: user.shoe_start_date || null,
-        shoe_target_km: user.shoe_target_km ?? null,
-      },
-    });
-  } catch (e) {
-    console.error("POST /auth/login error:", e);
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// Strava OAuth connect
 api.get("/strava/connect", requireAuth, (req, res) => {
   if (!STRAVA_CLIENT_ID || !STRAVA_REDIRECT_URI) {
     return res.status(500).json({ error: "missing_strava_config" });
@@ -483,40 +441,6 @@ registerStravaActivities(api, {
   subscriptionId: process.env.STRAVA_WEBHOOK_SUBSCRIPTION_ID,
 });
 
-// Infos user courant
-api.get("/auth/me", requireAuth, async (req, res) => {
-  try {
-    const [rows] = await pool.query(
-      "SELECT id, email, name, description, avg_distance_m, role, shoe_name, preferred_sport, tracker_active, publish_synced_stats, is_bot, " +
-        "DATE_FORMAT(shoe_start_date, '%Y-%m-%d') AS shoe_start_date, " +
-        "shoe_target_km FROM users WHERE id = ? LIMIT 1",
-      [req.user.id]
-    );
-    const user = rows?.[0];
-    if (!user) return res.status(404).json({ error: "not_found" });
-    res.json({
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        preferred_sport: user.preferred_sport,
-        tracker_active: !!user.tracker_active,
-        publish_synced_stats: !!user.tracker_active && !!user.publish_synced_stats,
-        avg_distance_m: user.avg_distance_m ?? null,
-        description: user.description || null,
-        role: user.role,
-        is_bot: !!user.is_bot,
-        shoe_name: user.shoe_name || null,
-        shoe_start_date: user.shoe_start_date || null,
-        shoe_target_km: user.shoe_target_km ?? null,
-      },
-    });
-  } catch (e) {
-    console.error("GET /auth/me error:", e);
-    res.status(500).json({ error: e.message });
-  }
-});
-
 // Compat: check auth (ancien endpoint)
 api.get("/auth/check", requireAuth, (_req, res) => {
   res.json({ ok: true });
@@ -632,26 +556,12 @@ api.get("/seasons", async (_req, res) => {
   }
 });
 
-// Profils publics des membres de l'équipe.
-api.get("/users/public", async (_req, res, next) => {
-  try {
-    const [rows] = await pool.query(
-      "SELECT id, name, description, avg_distance_m, shoe_name, preferred_sport, is_bot, created_at, " +
-        "DATE_FORMAT(shoe_start_date, '%Y-%m-%d') AS shoe_start_date, shoe_target_km " +
-        "FROM users WHERE COALESCE(is_bot, 0) = 0 AND tracker_active = 1 ORDER BY name"
-    );
-    res.json(rows);
-  } catch (error) {
-    next(error);
-  }
-});
-
 // Progression chaussures (user courant)
 api.get("/me/shoe-progress", requireAuth, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      "SELECT shoe_name, DATE_FORMAT(shoe_start_date, '%Y-%m-%d') AS shoe_start_date, shoe_target_km " +
-        "FROM users WHERE id = ? LIMIT 1",
+      "SELECT shoe_name, DATE_FORMAT(shoe_start_date, '%Y-%m-%d') AS shoe_start_date, shoe_target_km, " +
+        "COALESCE(s.shoe_initial_m,0) AS initial_m FROM users u LEFT JOIN account_settings s ON s.user_id = u.id WHERE u.id = ? LIMIT 1",
       [req.user.id]
     );
     const user = rows?.[0] || null;
@@ -662,7 +572,7 @@ api.get("/me/shoe-progress", requireAuth, async (req, res) => {
       "SELECT SUM(distance) AS total_m FROM sessions WHERE user_id = ? AND type = 'run' AND date >= ?",
       [req.user.id, user.shoe_start_date]
     );
-    const used_m = Number(sumRows?.[0]?.total_m) || 0;
+    const used_m = (Number(sumRows?.[0]?.total_m) || 0) + Number(user.initial_m);
     res.json({
       shoe_name: user.shoe_name || null,
       shoe_start_date: user.shoe_start_date,
@@ -705,9 +615,11 @@ app.get("/", (_req, res) => res.send("API up"));
    ========================= */
 app.use((err, req, res, _next) => {
   try {
-    console.error("Unhandled error:", err);
+    console.error("Unhandled error:", err.code || err.type || "internal_error");
   } catch {}
   if (res.headersSent) return;
+  if (err.type === "entity.too.large") return res.status(413).json({ error: "payload_too_large" });
+  if (err.type === "entity.parse.failed") return res.status(400).json({ error: "invalid_json" });
   res.status(500).json({ error: "internal_error" });
 });
 
