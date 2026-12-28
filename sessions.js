@@ -1,6 +1,7 @@
 const { v4: uuid } = require("uuid");
 const { canManageSessions } = require("./account");
 const { extractRunEfforts } = require("./run-efforts");
+const { saveReadings, registerCardio } = require("./cardio");
 
 const { loadIndex, decision, queueReview, attach, archiveFields, registerReviews } = require("./import-reviews");
 
@@ -236,6 +237,9 @@ async function importSessions(pool, userId, rows, options = {}) {
         totals.skipped++;
       }
     }
+    if (options.athleteId && options.cardio) {
+      await saveReadings(db, userId, options.athleteId, options.cardio);
+    }
     await db.commit();
     return totals;
   } catch (error) {
@@ -277,6 +281,7 @@ const publicSessionWhere = visibleSession("s");
 function registerSessions(api, pool, auth, admin) {
   const handle = (fn) => (req, res, next) => fn(req, res).catch(next);
   registerReviews(api, pool, auth, handle);
+  registerCardio(api, pool, auth, handle);
   const invalid = (res) => res.status(400).json({ error: "Séance invalide" });
   const missing = (res) => res.status(404).json({ error: "Séance introuvable" });
 

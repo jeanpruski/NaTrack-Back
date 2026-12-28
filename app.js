@@ -177,6 +177,7 @@ async function upsertStravaAccount({ userId, athleteId, accessToken, refreshToke
   if (!result.affectedRows) await pool.query("INSERT INTO strava_accounts SET ?", { user_id: userId, ...values });
   await pool.query("DELETE FROM import_reviews WHERE user_id = ? AND athlete_id <> ? AND payload IS NOT NULL", [userId, athleteId]);
   await pool.query("DELETE FROM route_access WHERE owner_id = ? AND athlete_id <> ?", [userId, athleteId]);
+  await pool.query("DELETE FROM cardio_tracking WHERE user_id = ? AND athlete_id <> ?", [userId, athleteId]);
 }
 
 async function getStravaAccountByAthlete(athleteId) {
@@ -356,7 +357,8 @@ api.get("/strava/status", requireAuth, async (req, res) => {
 api.post("/strava/disconnect", requireAuth, async (req, res) => {
   try {
     await pool.query(
-      `DELETE a, r, pending FROM strava_accounts a
+      `DELETE a, r, pending, c FROM strava_accounts a
+       LEFT JOIN cardio_tracking c ON c.user_id = a.user_id
        LEFT JOIN route_access r ON r.owner_id = a.user_id
        LEFT JOIN import_reviews pending ON pending.user_id = a.user_id AND pending.athlete_id IS NOT NULL AND pending.payload IS NOT NULL
        WHERE a.user_id = ?`,

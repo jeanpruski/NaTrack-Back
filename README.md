@@ -91,6 +91,15 @@ curl -fsS https://natrack.prjski.com/api/health
 
 Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `PORT` et `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. `DB_SOCKET` permet d’utiliser un socket local. Pour Strava, conserver `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REDIRECT_URI`, `STRAVA_WEBHOOK_VERIFY_TOKEN` et `STRAVA_POST_AUTH_REDIRECT`.
 
+## Suivi cardiaque privé
+
+Appliquer `migrate-cardio.sql` après sauvegarde, avant de charger les nouveaux modules. Les deux tables InnoDB sont vides par défaut. La désactivation du suivi efface ses mesures en cascade. La suppression d’une séance enlève ses mesures. Une déconnexion Strava ou un changement d’athlète retire le suivi.
+
+- `GET /me/cardio` lit exclusivement les mesures du compte connecté dans NaTrack, sans interroger Strava. Aucune mesure ne passe dans les listes de séances, les classements, les tracés, les exports CSV ou les dossiers d’import.
+- `POST /me/cardio/sync` prend une année numérique et un booléen `enable`. Seul le titulaire peut activer le suivi avec `true`. Les actualisations utilisent `false`. Le rapprochement exige le même propriétaire, la même liaison Strava, l’identifiant d’activité, le sport et le jour. Cette opération ne crée et ne modifie aucune séance.
+- Une fois activé, le suivi enregistre les moyennes et les pics en bpm lors des synchronisations Strava et des notifications. Une séance en attente de rapprochement peut être reprise en actualisant son année une fois le rapprochement validé.
+- `DELETE /me/cardio` supprime les mesures et l’activation du compte courant. Les anciennes archives SQL contiennent les mesures présentes au moment de la sauvegarde et doivent rester privées.
+
 ## Repères en course
 
 Après la sauvegarde, appliquer `migrate-run-efforts.sql` dans la base NaTrack avant de redémarrer l’API. La migration est relançable. Le webhook conserve dans `sessions.run_efforts` les temps écoulés en secondes fournis par Strava pour 5 km, 10 km, semi-marathon et marathon. Les clés sont les distances en mètres. Les données GPS et les identifiants des efforts sont exclus. La durée de la séance reste indépendante.

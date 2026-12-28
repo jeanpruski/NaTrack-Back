@@ -45,7 +45,7 @@ function setup(t, overrides = {}) {
         assert.deepEqual(params, ["member", "123"]);
         return [overrides.disconnected ? [] : [{ user_id: "member" }]];
       }
-      if (sql.includes("FROM import_reviews")) return [[]];
+      if (sql.includes("FROM import_reviews") || sql.includes("FROM cardio_tracking")) return [[]];
       if (sql.startsWith("INSERT INTO sessions")) {
         writes.push(params);
         return [{ affectedRows: 1 }];

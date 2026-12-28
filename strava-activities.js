@@ -1,6 +1,7 @@
 const { routePreviews, invalidateRoutes, samplesFromStreams, metricSplits } = require("./route-analysis");
 const { registerRouteAccess } = require("./route-access");
 const { randomUUID } = require("node:crypto");
+const { reading, syncCardio } = require("./cardio");
 const { fromStrava, importSessions, stravaSport } = require("./sessions");
 
 function stravaId(value) {
@@ -87,6 +88,15 @@ async function removeLinked(pool, account, id) {
   }
 }
 
+function readSummary(activity, metrics, year) {
+  const row = fromStrava(activity);
+  if (year && !row?.date.startsWith(year + "-")) return null;
+  if (row && metrics) {
+    metrics.set(row.strava_activity_id, { date: row.date, type: row.type, value: reading(activity) });
+  }
+  return row;
+}
+
 async function reconcile(pool, account, id, aspect) {
   invalidateRoutes(account.athlete_id);
   // Les notifications ne sont pas signées. Toujours relire Strava, y compris avant suppression.
@@ -100,11 +110,12 @@ async function reconcile(pool, account, id, aspect) {
   // Suppression non encore propagée, événement périmé ou non authentique.
   if (aspect === "delete") throw failure(409);
   if (!stravaSport(data) && (data.sport_type || data.type)) return removeLinked(pool, account, id);
-  const row = fromStrava(data);
+  const cardio = new Map();
+  const row = readSummary(data, cardio);
   if (!row) throw failure(422);
   // Ici on a reçu le détail complet, contrairement à une liste de synchronisation.
   if (row.type === "run" && row.run_efforts === undefined) row.run_efforts = null;
-  return importSessions(pool, account.user_id, [row], { athleteId: account.athlete_id });
+  return importSessions(pool, account.user_id, [row], { athleteId: account.athlete_id, cardio });
 }
 
 // Une relivraison remplace le travail en attente. L’ancien traitement ne peut
@@ -166,7 +177,7 @@ function eventQueue(pool, processEvent) {
 }
 
 // Rattrapage explicite d'une année. La liste Strava n'est jamais consultée à l'affichage.
-async function yearActivities(account, year) {
+async function yearActivities(account, year, cardio) {
   // La recherche Strava utilise des instants UTC, NaTrack la date locale de la sortie.
   const after = Date.UTC(year, 0, 1) / 1000 - 86400;
   const before = Date.UTC(year + 1, 0, 1) / 1000 + 86400;
@@ -177,8 +188,8 @@ async function yearActivities(account, year) {
     if (!data.length) return [...incoming.values()];
     for (const activity of data) {
       if (!belongsTo(account, activity)) throw failure(403);
-      const row = fromStrava(activity);
-      if (row && row.date.startsWith(year + "-")) incoming.set(row.strava_activity_id, row);
+      const row = readSummary(activity, cardio, year);
+      if (row) incoming.set(row.strava_activity_id, row);
     }
   }
   // Rien n'est écrit quand la pagination échoue.
@@ -187,9 +198,10 @@ async function yearActivities(account, year) {
 
 async function recoverYear(pool, account, year, adminId) {
   if (!Number.isInteger(year) || year < 1000 || year > new Date().getUTCFullYear() + 1) throw failure(400);
-  const incoming = await yearActivities(account, year);
+  const cardio = new Map();
+  const incoming = await yearActivities(account, year, cardio);
   invalidateRoutes(account.athlete_id);
-  return importSessions(pool, account.user_id, incoming, { athleteId: account.athlete_id, adminId, recover: true });
+  return importSessions(pool, account.user_id, incoming, { athleteId: account.athlete_id, adminId, recover: true, cardio });
 }
 
 async function syncRecent(pool, account, adminId) {
@@ -198,8 +210,9 @@ async function syncRecent(pool, account, adminId) {
   const activities = await request(account, `athlete/activities?after=${after}&per_page=200`);
   if (!Array.isArray(activities)) throw failure(502);
   if (!activities.every((item) => belongsTo(account, item))) throw failure(403);
-  const rows = activities.map(fromStrava).filter(Boolean);
-  return importSessions(pool, account.user_id, rows, { athleteId: account.athlete_id, adminId });
+  const cardio = new Map();
+  const rows = activities.map(activity => readSummary(activity, cardio)).filter(Boolean);
+  return importSessions(pool, account.user_id, rows, { athleteId: account.athlete_id, adminId, cardio });
 }
 
 function registerStravaActivities(
@@ -322,6 +335,9 @@ function registerStravaActivities(
     personal((account, _id, req) => recoverYear(pool, account, req.body?.year))
   );
   api.post("/strava/sync", requireAuth, personal((account) => syncRecent(pool, account)));
+  api.post("/me/cardio/sync", requireAuth, personal((account, _id, req) =>
+    syncCardio(pool, account, req.body, yearActivities)
+  ));
 
   // Seul le rattachement existant du profil détermine l’athlète. Aucun jeton,
   // identifiant Strava ou détail de séance n’est envoyé à l’administrateur.
