@@ -4,7 +4,7 @@ const types = new Set(["run", "walk", "swim", "strength"]);
 const stravaTypes = new Map([
   ["Run", "run"], ["TrailRun", "run"], ["VirtualRun", "run"],
   ["Walk", "walk"], ["Hike", "walk"], ["Swim", "swim"],
-  ["WeightTraining", "strength"], ["Workout", "strength"],
+  ["WeightTraining", "strength"], ["Workout", "strength"], ["Pilates", "strength"],
 ]);
 
 function validDate(value) {

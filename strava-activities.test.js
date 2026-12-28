@@ -68,6 +68,20 @@ function database() {
   return { writes, getConnection: async () => db };
 }
 
+test("une mise à jour Strava vers Pilates conserve la séance en renforcement", async (t) => {
+  const pool = database();
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ ...activity, type: "Workout", sport_type: "Pilates", elapsed_time: 1800 })
+  );
+  const result = await reconcile(pool, account, "10", "update");
+  assert.equal(result.updated, 1);
+  assert.equal(pool.writes.length, 1);
+  const [values] = pool.writes[0].params;
+  assert.equal(values.type, "strength");
+  assert.equal(values.distance, 0);
+  assert.equal(values.duration_s, 1800);
+});
+
 test("un changement de titre actualise toutes les métriques par identifiant, sans stocker le trajet", async (t) => {
   const pool = database();
   t.mock.method(globalThis, "fetch", async (url) => {

@@ -86,6 +86,14 @@ test("Strava WeightTraining inclut le repos et ignore les distances GPS parasite
   assert.equal(fromStrava({ ...activity, type: "Workout", sport_type: "Yoga" }), null);
   assert.equal(fromStrava({ ...activity, sport_type: "Workout", elapsed_time: 0, moving_time: 0 }), null);
 });
+test("le Pilates Strava compte en renforcement, avec ou sans type générique Workout", () => {
+  const pilates = { ...activity, type: "Workout", sport_type: "Pilates" };
+  assert.deepEqual(fromStrava(pilates), fromStrava({ ...activity, sport_type: "WeightTraining" }));
+  const fallback = fromStrava({ ...activity, type: "Pilates", elapsed_time: 0, distance: 0 });
+  assert.equal(fallback.type, "strength");
+  assert.equal(fallback.duration_s, activity.moving_time);
+  assert.equal(fromStrava({ ...pilates, elapsed_time: 0, moving_time: 0 }), null);
+});
 test("course sans chrono, vitesse en km/h et vitesse Strava en mètres par seconde", () => {
   const run = { type: "run", distance: 5000, date: "2026-03-30" };
   assert.deepEqual(sessionFields(run), run);
