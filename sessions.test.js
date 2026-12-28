@@ -199,3 +199,37 @@ test("la vue publique et la vue administrateur ne sélectionnent que les résum�
   await update({ ...req, body: { published: false, user_id: "other" } }, res);
   assert.deepEqual(queries.pop().params, [false, "me"]);
 });
+
+test("les prénoms des encouragements restent réservés aux membres actifs sur une séance publique", async () => {
+  const { registerSessions, publicSessionWhere } = require("./sessions");
+  const auth = () => {};
+  let route;
+  const api = {
+    get(path, ...handlers) { if (path === "/sessions/:id/likes") route = handlers; },
+    post() {}, put() {}, delete() {},
+  };
+  let rows = [{ has_like: 1, name: "Alex", email: "secret" }, { has_like: 1, name: null }];
+  registerSessions(api, { query: async (sql, params) => {
+    assert.ok(sql.includes(publicSessionWhere));
+    assert.match(sql, /viewer\.tracker_active = 1/);
+    assert.match(sql, /liker\.tracker_active = 1/);
+    assert.match(sql, /ORDER BY liker\.name/);
+    assert.deepEqual(params, ["viewer", "session"]);
+    return [rows];
+  } }, auth);
+  assert.equal(route[0], auth);
+  const req = { user: { id: "viewer" }, params: { id: "session" } };
+  const res = {
+    set(key, value) { assert.deepEqual([key, value], ["Cache-Control", "private, no-store"]); },
+    status(code) { this.code = code; return this; },
+    json(body) { this.body = body; },
+  };
+  await route[1](req, res);
+  assert.deepEqual(res.body, { names: ["Alex", "un membre"] });
+  rows = [{ has_like: 0, name: null }];
+  await route[1](req, res);
+  assert.deepEqual(res.body, { names: [] });
+  rows = [];
+  await route[1](req, res);
+  assert.equal(res.code, 404);
+});

@@ -297,6 +297,21 @@ function registerSessions(api, pool, auth, admin) {
     );
     res.json({ withdrawn: result.affectedRows });
   }));
+  api.get("/sessions/:id/likes", auth, handle(async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const [rows] = await pool.query(
+      `SELECT l.session_id IS NOT NULL AS has_like, liker.name
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       JOIN users viewer ON viewer.id = ? AND viewer.tracker_active = 1 AND COALESCE(viewer.is_bot,0) = 0
+       LEFT JOIN session_likes l ON l.session_id = s.id
+       LEFT JOIN users liker ON liker.id = l.user_id AND liker.tracker_active = 1 AND COALESCE(liker.is_bot,0) = 0
+       WHERE s.id = ? AND ${publicSessionWhere}
+       ORDER BY liker.name`,
+      [req.user.id, req.params.id]
+    );
+    if (!rows.length) return missing(res);
+    res.json({ names: rows.filter((row) => row.has_like).map((row) => row.name || "un membre") });
+  }));
   api.get("/sessions/:id/team-route", auth, handle(async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     const [[row]] = await pool.query(

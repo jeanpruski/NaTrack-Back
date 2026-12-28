@@ -87,7 +87,7 @@ Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `P
 - Pour le renforcement, envoyer par exemple `{ "date": "2026-02-28", "type": "strength", "duration_s": 2700 }`. La durée en secondes est obligatoire, la distance vaut 0. Un retour à un sport à distance demande un métrage positif. Le tableau global expose `strength_sessions` et `strength_duration_s`.
 - `POST /me/sessions/import` avec `{ "rows": [...] }`, de 1 à 200 séances par transaction. Un identifiant Strava connu peut compléter une durée manquante. Deux activités d’identifiants distincts restent séparées. Sans identifiant, la comparaison porte sur la date, le sport et les mètres (la durée pour le renforcement). `linkManual: true` autorise l’association d’une unique correspondance manuelle avec Strava, qui rend cette séance privée. Aucune durée existante n’est écrasée.
 - `/users/:userId/sessions` offre les mêmes opérations à un admin pour les séances manuelles d’un autre sportif.
-- `GET /me/session-likes` et `POST /sessions/:id/like` gèrent les encouragements. `GET /me/shoe-progress` mesure uniquement la course.
+- `GET /me/session-likes` et `POST /sessions/:id/like` gèrent les encouragements. `GET /sessions/:id/likes` renvoie les prénoms par ordre alphabétique aux membres actifs connectés pour une séance publique. Un ancien membre reste anonyme. `GET /me/shoe-progress` mesure uniquement la course.
 - `GET /seasons`, `/season/active` et `/news` restent disponibles pour les archives.
 
 ## Parcours GPX partagés dans NaTrack
