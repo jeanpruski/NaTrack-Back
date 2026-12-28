@@ -12,9 +12,16 @@ const privateFields =
   ", u.email, u.role, u.tracker_active, u.publish_synced_stats, " +
   "s.avatar, s.avatar_public, s.avatar_version, COALESCE(s.auth_version,0) AS auth_version";
 
+// Le rôle vient de la base. L’identifiant du gestionnaire est fixé côté hébergement.
+function canManageSessions(user) {
+  return !!process.env.NATRACK_ACTIVITY_ADMIN_ID && user?.role === "admin" &&
+    String(user.id) === process.env.NATRACK_ACTIVITY_ADMIN_ID;
+}
+
 function userDetails({ password_hash, auth_version, avatar, ...row }) {
   return {
     ...row,
+    can_manage_sessions: !!row.tracker_active && !row.is_bot && canManageSessions(row),
     avatar: avatar ? "data:image/jpeg;base64," + avatar.toString("base64") : null,
     avatar_public: !!row.avatar_public,
     tracker_active: !!row.tracker_active,
@@ -279,6 +286,7 @@ function registerAccount(api, pool, auth, signToken) {
 
 module.exports = {
   registerAccount,
+  canManageSessions,
   sessionActive,
   profileFields,
   shoeFields,

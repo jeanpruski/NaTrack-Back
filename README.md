@@ -24,6 +24,12 @@ gzip -dc natrack.sql.gz | mariadb -u utilisateur_test -p natrack_test
 
 Comparer les effectifs et distances par personne et par sport. La requête `SELECT COUNT(*) FROM users WHERE is_bot = 1` doit renvoyer zéro sur la base restaurée. L’export de l’API publique ne contient ni les tables privées ni les liaisons Strava. Il ne suffit pas pour une restauration complète.
 
+## Gestion des séances de l’équipe
+
+Définir `NATRACK_ACTIVITY_ADMIN_ID` dans le `.env` privé de NaTrack avec l’identifiant stable du seul gestionnaire. Vérifier son rôle administrateur actif avant le déploiement. Sans cet identifiant, les modifications et suppressions de séances d’autrui sont désactivées. Le navigateur reçoit uniquement la capacité `can_manage_sessions` dans la réponse du compte connecté.
+
+`PUT` et `DELETE /users/:userId/sessions/:id` appliquent les changements dans NaTrack. Pour un autre membre, la séance doit être publique au moment de l’écriture. Les copies CSV partagées restent en lecture seule. La liaison et les droits GPS restent indépendants. Une nouvelle synchronisation peut rétablir les données de Strava.
+
 ## Mon compte
 
 Après la sauvegarde, appliquer `migrate-account.sql` dans la base NaTrack avant de redémarrer l’API avec `account.js` et `app.js`. Cette migration peut être relancée. Le nom, le sport et la paire restent dans `users`. La table complémentaire est alimentée uniquement à la sauvegarde des réglages. Les anciens jetons restent valides jusqu’à leur expiration ou au changement de mot de passe.
@@ -94,7 +100,7 @@ Configurer `JWT_SECRET`, `CORS_ORIGIN` (origines séparées par une virgule), `P
 - `POST /me/sessions` avec `{ "date": "2026-02-28", "type": "walk", "distance": 3200, "duration_s": 2100 }`. Pour la course, la marche et la natation, la distance en mètres suffit avec le sport et la date. La durée `duration_s` est prioritaire. À défaut, `speed_kmh` permet de calculer la durée en secondes à partir de la distance. Si les deux mesures manquent, la séance compte pour les distances et reste hors des moyennes de vitesse. `PUT` partiel et `DELETE` sur `/me/sessions/:id`.
 - Pour le renforcement, envoyer par exemple `{ "date": "2026-02-28", "type": "strength", "duration_s": 2700 }`. La durée en secondes est obligatoire, la distance vaut 0. Un retour à un sport à distance demande un métrage positif. Le tableau global expose `strength_sessions` et `strength_duration_s`.
 - `POST /me/sessions/import` avec `{ "rows": [...] }`, de 1 à 200 séances par transaction. Un identifiant Strava connu peut compléter une durée manquante. Deux activités d’identifiants distincts restent séparées. Sans identifiant, un fichier NaTrack est dédoublonné par date, sport et mètres. Pour le renforcement sans identifiant, on conserve le nombre de séances du fichier par jour.
-- `/users/:userId/sessions` offre les mêmes opérations à un admin pour les séances manuelles d’un autre sportif.
+- `/users/:userId/sessions` permet au gestionnaire désigné de modifier ou de supprimer les séances publiques d’un autre sportif, y compris les séances synchronisées.
 - `GET /me/session-likes` et `POST /sessions/:id/like` gèrent les encouragements. `GET /sessions/:id/likes` renvoie les prénoms par ordre alphabétique aux membres actifs connectés pour une séance publique. Un ancien membre reste anonyme. `GET /me/shoe-progress` mesure uniquement la course.
 - `GET /seasons`, `/season/active` et `/news` restent disponibles pour les archives.
 
@@ -113,7 +119,7 @@ Le partage est directionnel et couvre les activités passées et futures. Il req
 
 Les membres actifs connectés consultent le parcours d’une séance NaTrack via `GET /sessions/:id/team-route`. La réponse est privée sans cache. La liste publique donne uniquement `has_route`. La création et la modification manuelles acceptent `team_route` (2 à 1 800 couples de latitude et longitude) avec `share_route: true` après validation du partage. Une valeur nulle retire le tracé. Le fichier et ses métadonnées restent locaux. Un rattachement ultérieur à Strava ou le passage au renforcement retire le tracé partagé.
 
-Les routes administrateur revérifient le rôle actif dans la base. Seul le propriétaire peut consulter les détails privés et modifier ses séances liées à Strava. Le filtre sur le propriétaire s’applique aussi aux mises à jour et suppressions.
+Les routes administrateur revérifient le rôle actif dans la base. Le propriétaire conserve l’accès exclusif aux détails privés de ses séances liées à Strava. Le filtre sur le propriétaire s’applique aussi aux mises à jour et suppressions.
 
 ## Strava
 

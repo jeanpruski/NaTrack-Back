@@ -1,4 +1,5 @@
 const { v4: uuid } = require("uuid");
+const { canManageSessions } = require("./account");
 
 const { loadIndex, decision, queueReview, attach, archiveFields, registerReviews } = require("./import-reviews");
 
@@ -255,8 +256,9 @@ function manualFields(body, current) {
 }
 
 // Même périmètre pour le fil, les profils, les totaux et les mentions « J’aime ».
-const publicSessionWhere = `COALESCE(u.is_bot, 0) = 0 AND u.tracker_active = 1
-  AND (s.strava_activity_id IS NULL OR u.publish_synced_stats = 1)`;
+const visibleSession = (table) => `COALESCE(u.is_bot, 0) = 0 AND u.tracker_active = 1
+  AND (${table}.strava_activity_id IS NULL OR u.publish_synced_stats = 1)`;
+const publicSessionWhere = visibleSession("s");
 
 function registerSessions(api, pool, auth, admin) {
   const handle = (fn) => (req, res, next) => fn(req, res).catch(next);
@@ -368,8 +370,12 @@ function registerSessions(api, pool, auth, admin) {
 
   for (const [base, ...guards] of [["/me/sessions", auth], ["/users/:userId/sessions", auth, admin]]) {
     const owner = (req) => req.params.userId || req.user.id;
-    const filter = (req) => " WHERE id = ? AND user_id = ?" +
-      (String(owner(req)) === String(req.user.id) ? "" : " AND strava_activity_id IS NULL");
+    // Sur le profil d’un tiers, requireAdmin contrôle le rôle en base avant
+    // de vérifier le gestionnaire désigné et la visibilité au moment de l’écriture.
+    const self = (req) => String(owner(req)) === String(req.user.id);
+    const filter = (req) => " WHERE id = ? AND user_id = ?" + (self(req) ? "" :
+      ` AND EXISTS (SELECT 1 FROM users u WHERE u.id = sessions.user_id
+         AND ${visibleSession("sessions")})`);
 
     api.post(base, ...guards, handle(async (req, res) => {
       const fields = manualFields(req.body);
@@ -402,6 +408,7 @@ function registerSessions(api, pool, auth, admin) {
     }));
 
     api.put(base + "/:id", ...guards, handle(async (req, res) => {
+      if (!self(req) && !canManageSessions(req.user)) return res.status(403).json({ error: "forbidden" });
       const db = await pool.getConnection();
       const params = [req.params.id, owner(req)];
       try {
@@ -428,6 +435,7 @@ function registerSessions(api, pool, auth, admin) {
     }));
 
     api.delete(base + "/:id", ...guards, handle(async (req, res) => {
+      if (!self(req) && !canManageSessions(req.user)) return res.status(403).json({ error: "forbidden" });
       const [result] = await pool.query("DELETE FROM sessions" + filter(req), [req.params.id, owner(req)]);
       if (!result.affectedRows) return missing(res);
       res.status(204).end();
