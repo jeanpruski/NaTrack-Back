@@ -255,3 +255,29 @@ test("un export manuel peut contenir deux renforcements le même jour sans compa
   assert.equal((await upload()).skipped, 2);
   assert.equal(sessions.length, 2);
 });
+
+test("la cloche ne montre que les encouragements publics reçus par le compte connecté", async () => {
+  const { registerSessions, publicSessionWhere } = require("./sessions");
+  const auth = () => {};
+  let route;
+  const api = {
+    get(path, ...handlers) { if (path === "/me/like-notifications") route = handlers; },
+    post() {}, put() {}, delete() {},
+  };
+  const entry = { id: "like", session_id: "s", type: "run", name: "Alex", date: "2026-03-08", age_s: 61 };
+  registerSessions(api, { query: async (sql, params) => {
+    assert.ok(sql.includes(publicSessionWhere));
+    assert.match(sql, /WHERE s.user_id = \? AND l.user_id <> s.user_id/);
+    assert.match(sql, /liker\.tracker_active = 1/);
+    assert.match(sql, /ORDER BY l.created_at DESC, l.id DESC LIMIT 40/);
+    assert.deepEqual(params, ["owner"]);
+    return [[{ ...entry, age_s: "61", email: "private" }]];
+  } }, auth);
+  assert.equal(route[0], auth);
+  const res = {
+    set(key, val) { assert.deepEqual([key, val], ["Cache-Control", "private, no-store"]); },
+    json(data) { this.data = data; },
+  };
+  await route[1]({ user: { id: "owner" }, query: { id: "someone-else" } }, res);
+  assert.deepEqual(res.data, [entry]);
+});

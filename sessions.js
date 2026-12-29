@@ -360,6 +360,26 @@ function registerSessions(api, pool, auth, admin) {
     );
     res.json({ withdrawn: result.affectedRows });
   }));
+  // L’état vient des likes eux-mêmes. Un retrait ou une séance dépubliée
+  // disparaît directement de la liste sans conserver de notification séparée.
+  api.get("/me/like-notifications", auth, handle(async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const [rows] = await pool.query(
+      `SELECT l.id, s.id AS session_id, s.type, DATE_FORMAT(s.date, '%Y-%m-%d') AS date,
+              COALESCE(liker.name, 'Un membre') AS name,
+              GREATEST(0, TIMESTAMPDIFF(SECOND, l.created_at, NOW())) AS age_s
+       FROM session_likes l
+       JOIN sessions s ON s.id = l.session_id
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN users liker ON liker.id = l.user_id AND liker.tracker_active = 1 AND COALESCE(liker.is_bot,0) = 0
+       WHERE s.user_id = ? AND l.user_id <> s.user_id AND ${publicSessionWhere}
+       ORDER BY l.created_at DESC, l.id DESC LIMIT 40`,
+      [req.user.id]
+    );
+    res.json(rows.map(({ id, session_id, type, date, name, age_s }) =>
+      ({ id, session_id, type, date, name, age_s: Number(age_s) })));
+  }));
+
   api.get("/sessions/:id/likes", auth, handle(async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     const [rows] = await pool.query(
