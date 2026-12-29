@@ -114,3 +114,9 @@ test("la photo d’un profil actif est publique et peut être retirée", async (
   assert.equal(removed.avatar, null);
   assert.equal(account.avatar_version, null);
 });
+
+test("le profil accepte Tout et Terrestre comme filtres par défaut", () => {
+  for (const preferred_sport of ["all", "land"]) {
+    assert.equal(profileFields({ name: "Ana", preferred_sport }).preferred_sport, preferred_sport);
+  }
+});
