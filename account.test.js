@@ -89,3 +89,28 @@ test("photo facultative, aucun lien externe ni format actif", () => {
   ])
     assert.throws(() => photoBytes(value), { accountStatus: 400 });
 });
+
+test("la photo d’un profil actif est publique et peut être retirée", async () => {
+  const account = { id: "a", name: "Anne", auth_version: 0, avatar: Buffer.from("photo"), avatar_public: 0, tracker_active: 1 };
+  const db = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release() {},
+    async query(sql, params) {
+      if (sql.startsWith("UPDATE account_settings SET")) Object.assign(account, params[0]);
+      return [[{ ...account }]];
+    },
+  };
+  const save = (extra) => saveAccount({ getConnection: async () => db }, { id: "a" }, "profile", {
+    name: account.name, preferred_sport: "walk", ...extra,
+  });
+  assert.equal((await save({ avatar_public: false })).user.avatar_public, true);
+  account.tracker_active = 0;
+  assert.equal((await save({ avatar_public: true })).user.avatar_public, false);
+  account.tracker_active = 1;
+  const removed = (await save({ photo: null })).user;
+  assert.equal(removed.avatar_public, false);
+  assert.equal(removed.avatar, null);
+  assert.equal(account.avatar_version, null);
+});

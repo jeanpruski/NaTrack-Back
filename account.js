@@ -193,7 +193,7 @@ async function saveAccount(pool, identity, section, input, signToken) {
           settings.avatar_version = settings.avatar ? randomUUID() : null;
         }
         const hasPhoto = input.photo === undefined ? !!user.avatar : !!settings.avatar;
-        settings.avatar_public = hasPhoto && !!user.tracker_active && input.avatar_public === true;
+        settings.avatar_public = hasPhoto && !!user.tracker_active;
       }
       await db.query("UPDATE users SET ? WHERE id = ?", [fields, user.id]);
       await db.query("UPDATE account_settings SET ? WHERE user_id = ?", [settings, user.id]);
