@@ -67,7 +67,8 @@ async function loadReport(db, month, pin, adminId) {
   return { email, ...summarize(rows, adminId) };
 }
 
-const km = (meters) => (meters / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 }) + " km";
+const km = (meters) =>
+  (meters / 1000).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " km";
 function duration(s) {
   const hours = Math.floor(s / 3600),
     minutes = Math.floor(s / 60) % 60;
@@ -159,7 +160,72 @@ const encodedBody = (value) =>
     .match(/.{1,76}/g)
     .join("\r\n");
 
-function message(month, { email, summary, groups }, now) {
+const gradient = "linear-gradient(100deg,#1193ff 1%,#18d5bf 51%,#bef644 99%)";
+const logoId = "logo@natrack.prjski.com";
+
+// Le fichier public du site est déjà présent sur l’hébergement de l’API.
+function siteLogo() {
+  try {
+    const file = fs.readFileSync(path.join(__dirname, "..", "natrack", "big-logo.png"));
+    if (file.length <= 1024 * 1024 && file.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return file;
+  } catch {
+    // Si les deux sites sont installés séparément, utiliser l’URL publique du même logo.
+  }
+  return null;
+}
+
+function rankingTable({ title, results }) {
+  const ranks = results
+    .map(
+      ({ rank, me, name, count, value }) => `
+    <tr bgcolor="${me ? "#e6f5ff" : "#ffffff"}" style="color:#071f2c">
+      <td width="32" align="center" style="border-left:3px solid ${me ? "#099bed" : "transparent"};padding:11px 3px;border-top:1px solid #dce8e7">
+        <b style="display:inline-block;width:25px;line-height:25px;border-radius:50%;font-style:italic;${rank === 1 ? "background:#bafb42;color:#031e2e" : "color:#426372"}">${rank || "—"}</b>
+      </td>
+      <td style="padding:10px 6px;overflow-wrap:anywhere;border-top:1px solid #dce8e7">
+        <strong>${escapeHtml(name)}</strong>${count ? `<br><span style="font-size:12px;color:#496574">${sessions(count)}</span>` : ""}
+      </td>
+      <td align="right" style="padding:10px 8px 10px 2px;white-space:nowrap;font:bold italic 16px Arial,sans-serif;border-top:1px solid #dce8e7">${value}</td>
+    </tr>`,
+    )
+    .join("");
+  return `<h2 style="margin:26px 0 9px;font:italic 900 18px/1.2 Arial,sans-serif;letter-spacing:-.4px;text-transform:uppercase">
+    <span aria-hidden="true" style="letter-spacing:-1px"><span style="color:#1193ff">/</span><span style="color:#18d5bf">/</span><span style="color:#94d91b">/</span></span> ${title}
+    </h2>
+    <table aria-label="${title}" cellspacing="0" cellpadding="0" width="100%" style="border-collapse:collapse;font:15px Arial,sans-serif;border-top:2px solid #031e2e">${ranks}</table>`;
+}
+
+function reportHtml({ label, summary, groups, link, cta, footer, logo }) {
+  const src = logo ? "cid:" + logoId : "https://natrack.prjski.com/big-logo.png";
+  const accent = `<div style="background-color:#18d5bf;background-image:${gradient};height:7px;line-height:7px;font-size:1px">&nbsp;</div>`;
+  const facts = summary
+    .split(" · ")
+    .map((value) => `<span style="display:inline-block">${escapeHtml(value)}</span>`)
+    .join(" · ");
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+  <body style="margin:0;background:#edf5f2;color:#071f2c;font:15px/1.5 Arial,sans-serif">
+  <div style="max-width:580px;margin:auto;background:#fff">
+    <div style="background:#031e2e;color:#fff;padding:22px 20px 20px">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+        <td><img src="${src}" width="148" height="40" alt="NaTrack" style="display:block;color:#bafb42;font:bold italic 26px Arial,sans-serif"></td>
+        <td align="right" style="font:bold 11px/1.3 Arial,sans-serif;letter-spacing:1.6px;color:#bafb42">BILAN<br>MENSUEL</td>
+      </tr></table>
+      <h1 style="margin:22px 0 0;font:italic 900 30px/1.04 Arial,sans-serif;text-transform:uppercase;letter-spacing:-1px;color:#fff">${label}</h1>
+    </div>
+    <div style="padding:14px 20px 16px;background-color:#18d5bf;background-image:${gradient};color:#031e2e">
+      <strong style="font:bold 11px Arial,sans-serif;letter-spacing:1.5px">TON MOIS</strong>
+      <div style="margin-top:4px;font:bold 16px/1.5 Arial,sans-serif">${facts}</div>
+    </div>
+    <div style="padding:1px 18px 22px">
+      ${groups.map(rankingTable).join("")}
+      <p style="font-size:13px;color:#4e6774;margin:22px 0 16px">${footer}</p>
+      <a style="display:inline-block;color:#031e2e;background:#bafb42;padding:12px 16px;font:bold 14px Arial,sans-serif;text-decoration:none;border-radius:5px" href="${escapeHtml(link)}">${cta} &nbsp;→</a>
+    </div>
+    ${accent}
+  </div></body></html>`;
+}
+
+function message(month, { email, summary, groups }, now, logo = siteLogo()) {
   const label = new Date(month + "-01T12:00:00Z").toLocaleDateString("fr-FR", {
     month: "long",
     year: "numeric",
@@ -168,7 +234,6 @@ function message(month, { email, summary, groups }, now) {
   const subject = "NaTrack · Classements · " + label;
   const footer = "Classements des séances partagées sur NaTrack au moment de l’envoi.";
   const text = [subject, "Ton mois · " + summary];
-  let tables = "";
   for (const { title, results } of groups) {
     text.push(
       title +
@@ -180,37 +245,19 @@ function message(month, { email, summary, groups }, now) {
           )
           .join("\n"),
     );
-    tables += `<h2 style="margin:24px 0 6px;font-size:18px">${title}</h2>
-      <table cellspacing="0" cellpadding="0" width="100%" style="border-collapse:collapse;font-size:14px">
-      ${results
-        .map(
-          (
-            r,
-          ) => `<tr style="border-top:1px solid #d4dfdf;${r.me ? "background:#ebf7ff;font-weight:700" : ""}">
-      <td style="padding:10px 6px;width:24px;color:#007859">${r.rank || "—"}</td>
-      <td style="overflow-wrap:anywhere">${escapeHtml(r.name)}${r.count ? `<br><small style="color:#4e6774">${sessions(r.count)}</small>` : ""}</td>
-      <td align="right" style="padding:10px 6px;white-space:nowrap"><strong>${r.value}</strong></td></tr>`,
-        )
-        .join("")}</table>`;
   }
   const link = "https://natrack.prjski.com/classement?mode=all&range=" + month.slice(0, 4);
   const cta = "Voir le classement annuel " + month.slice(0, 4);
   text.push(footer, cta + " · " + link);
-  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-  <body style="margin:0;background:#edf5f2;color:#071f2c;font:15px/1.5 Arial,sans-serif">
-  <div style="max-width:560px;margin:auto;background:white">
-    <div style="background:#031e2e;color:white;padding:22px;border-bottom:4px solid #18d5bf">
-      <strong style="color:#bafb42;font-size:21px;font-style:italic">NaTrack</strong>
-      <h1 style="font-size:23px;margin:6px 0 0">Classements · ${label}</h1>
-    </div>
-    <div style="padding:20px">
-      <strong style="color:#007859">Ton mois</strong><br>${summary}
-      ${tables}
-      <p style="font-size:13px;color:#4e6774">${footer}</p>
-      <a style="color:#007859;font-weight:bold" href="${escapeHtml(link)}">${cta}</a>
-    </div>
-  </div></body></html>`;
+  const html = reportHtml({ label, summary, groups, link, cta, footer, logo });
   const boundary = "natrack-" + month;
+  const related = "assets-" + month;
+  const part = (type, body) => [
+    "Content-Type: text/" + type + "; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    encodedBody(body),
+  ];
   return [
     "From: NaTrack <" + sender + ">",
     "To: " + email,
@@ -220,16 +267,25 @@ function message(month, { email, summary, groups }, now) {
     "MIME-Version: 1.0",
     'Content-Type: multipart/alternative; boundary="' + boundary + '"',
     "",
-    ...[
-      ["plain", text.join("\n\n")],
-      ["html", html],
-    ].flatMap(([type, body]) => [
-      "--" + boundary,
-      "Content-Type: text/" + type + "; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      encodedBody(body),
-    ]),
+    "--" + boundary,
+    ...part("plain", text.join("\n\n")),
+    "--" + boundary,
+    ...(logo
+      ? ['Content-Type: multipart/related; type="text/html"; boundary="' + related + '"', "", "--" + related]
+      : []),
+    ...part("html", html),
+    ...(logo
+      ? [
+          "--" + related,
+          "Content-Type: image/png",
+          "Content-ID: <" + logoId + ">",
+          'Content-Disposition: inline; filename="NaTrack.png"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          encodedBody(logo),
+          "--" + related + "--",
+        ]
+      : []),
     "--" + boundary + "--",
     "",
   ].join("\r\n");

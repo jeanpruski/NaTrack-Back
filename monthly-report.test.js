@@ -65,19 +65,22 @@ test("lire uniquement les séances du classement et les valeurs des fichiers par
 });
 
 test("mêmes critères que le site, durée absente, journée multiple, égalité et renforcement", () => {
-  assert.equal(report.summary, "3 séances · 2 jours actifs · 4 km · 39 min 11 s sur 2 séances");
+  assert.equal(report.summary, "3 séances · 2 jours actifs · 4,00 km · 39 min 11 s sur 2 séances");
   const [all, land, run, walk, swim, strength] = report.groups;
   assert.deepEqual(
     all.results.map((r) => r.name),
     ["Anne", "Jean", "Zoé"],
   );
   assert.equal(all.results[2].rank, null);
-  assert.equal(all.results.reduce((n, r) => n + r.count, 0), rows.length);
+  assert.equal(
+    all.results.reduce((n, r) => n + r.count, 0),
+    rows.length,
+  );
   assert.equal(all.results[1].count, 3);
-  assert.equal(land.results[0].value, "4 km");
-  assert.equal(run.results[0].value, "3 km");
-  assert.equal(walk.results[0].value, "1 km");
-  assert.equal(swim.results[0].value, "4 km");
+  assert.equal(land.results[0].value, "4,00 km");
+  assert.equal(run.results[0].value, "3,00 km");
+  assert.equal(walk.results[0].value, "1,00 km");
+  assert.equal(swim.results[0].value, "4,00 km");
   assert.deepEqual(
     strength.results.map((r) => r.value),
     ["1 h", "30 min 1 s"],
@@ -88,7 +91,7 @@ test("mêmes critères que le site, durée absente, journée multiple, égalité
 
 test("un seul destinataire, texte et HTML, aucun contenu actif dans les noms", () => {
   const data = summarize([{ ...rows[0], name: "<img src=x>" }], pin.id);
-  const mail = message("2026-12", { ...data, email: pin.email }, now);
+  const mail = message("2026-12", { ...data, email: pin.email }, now, null);
   assert.deepEqual(mail.match(/^(?:To|Cc|Bcc):.*$/gim), ["To: " + pin.email]);
   const parts = mail
     .split("Content-Transfer-Encoding: base64\r\n\r\n")
@@ -97,7 +100,33 @@ test("un seul destinataire, texte et HTML, aucun contenu actif dans les noms", (
   assert.equal(parts.length, 2);
   assert.match(parts[0], /décembre 2026/);
   assert.match(parts[1], /&lt;img src=x&gt;/);
-  assert.doesNotMatch(parts[1], /<img/);
+  assert.equal(parts[1].match(/<img /g).length, 1);
+  assert(parts[1].includes('src="https://natrack.prjski.com/big-logo.png"'));
+  assert(!parts[1].includes("<img src=x>"));
+});
+
+test("l’image intégrée est liée au HTML et les distances ne sont arrondies qu’après addition", () => {
+  const logo = Buffer.from("logo-test");
+  const data = summarize(
+    [rows[0], rows[0]].map((row) => ({ ...row, distance: 1504 })),
+    pin.id,
+  );
+  assert.equal(data.groups[0].results[0].value, "3,01 km");
+  assert(data.summary.includes("3,01 km"));
+  assert.equal(summarize([{ ...rows[0], distance: 110815 }], pin.id).groups[0].results[0].value, "110,82 km");
+  const mail = message("2026-12", { ...data, email: pin.email }, now, logo);
+  assert(mail.includes('multipart/related; type="text/html"'));
+  assert(mail.includes("Content-ID: <logo@natrack.prjski.com>"));
+  const parts = mail
+    .split("Content-Transfer-Encoding: base64\r\n\r\n")
+    .slice(1)
+    .map((p) => Buffer.from(p.split("\r\n--")[0], "base64"));
+  assert.equal(parts.length, 3);
+  assert.deepEqual(parts[2], logo);
+  const html = parts[1].toString();
+  assert(html.includes('src="cid:logo@natrack.prjski.com"'));
+  assert(html.includes("linear-gradient(100deg,#1193ff 1%,#18d5bf 51%,#bef644 99%)"));
+  assert(html.includes("3,01 km"));
 });
 
 test("réservation atomique, remise unique au serveur et reprise après refus explicite", (t) => {
