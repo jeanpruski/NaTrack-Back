@@ -27,6 +27,7 @@ test("Strava utilise le sport précis, la date locale, les mètres et le temps d
       date: "2026-03-08",
       start_datetime: "2026-03-08 00:15:34",
       distance: 5250,
+      elapsed_s: 3000,
       duration_s: 2700,
       strava_activity_id: activity.id_str,
       type,
@@ -83,6 +84,7 @@ test("Strava WeightTraining inclut le repos et ignore les distances GPS parasite
     date: "2026-03-08",
     start_datetime: "2026-03-08 00:15:34",
     distance: 0,
+    elapsed_s: 3000,
     duration_s: 3000,
     strava_activity_id: activity.id_str,
     type: "strength",
@@ -311,4 +313,18 @@ test("une séance privée se place entre deux résumés publics", async () => {
   const pool = { query: async () => [[{ id: "b", date, local_start: "12:00:00" }, { id: "c", date, local_start: "10:00:00" }]] };
   await orderSessions(rows, true, pool);
   assert.equal(rows[0].recent_order, 1.5);
+});
+
+test("fin de séance, pauses comprises, sans ajouter la durée aux saisies manuelles", async () => {
+  const { orderSessions } = require("./sessions");
+  const date = "2026-03-08";
+  const rows = [
+    { id: "courte", date, local_start: "10:30:00", finish_offset: 600 },
+    { id: "longue", date, local_start: "10:00:00", finish_offset: 3000, duration_s: 1800 },
+    { id: "saisie", date, saved_epoch: Date.parse("2026-03-08T09:45:00Z") / 1000, finish_offset: 3600 },
+    { id: "nuit", date, local_start: "23:55:00", finish_offset: 900 },
+  ];
+  await orderSessions(rows, false);
+  assert.deepEqual(rows.map(r => r.id), ["nuit", "longue", "saisie", "courte"]);
+  assert.ok(rows.every(r => !("finish_offset" in r)));
 });

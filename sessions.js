@@ -76,6 +76,9 @@ function importFields(body) {
       if (typeof dt !== "string" || !/^\d{4}-\d\d-\d\d ([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(dt)
           || dt.slice(0, 10) !== values.date) return null;
       values.start_datetime = dt;
+      if (Number.isInteger(body.elapsed_s) && body.elapsed_s > 0 && body.elapsed_s <= 4294967295) {
+        values.elapsed_s = body.elapsed_s;
+      }
     }
   }
   return values;
@@ -97,6 +100,7 @@ function fromStrava(activity) {
     date: local.slice(0, 10),
     distance: type === "strength" ? 0 : Math.round(activity.distance),
     start_datetime: local.slice(0, 19).replace("T", " "),
+    elapsed_s: activity.elapsed_time,
     duration_s: type === "strength"
       ? activity.elapsed_time || activity.moving_time || null
       : activity.moving_time || activity.elapsed_time || secondsFromSpeed(activity.distance, activity.average_speed * 3.6),
@@ -138,6 +142,16 @@ async function importOne(db, userId, values, options, index, strengths) {
         return result.changedRows ? "updated" : "skipped";
       }
       if (options.recover && (prior.type !== type || prior.date !== date)) return "skipped";
+      if (values.elapsed_s && prior.date === date && prior.type === type) {
+        const [result] = await db.query(
+          `UPDATE sessions SET elapsed_s = COALESCE(elapsed_s, ?),
+             start_datetime = COALESCE(start_datetime, ?),
+             duration_s = COALESCE(NULLIF(duration_s, 0), ?)
+           WHERE id = ? AND user_id = ? AND (elapsed_s IS NULL OR start_datetime IS NULL OR COALESCE(duration_s,0) = 0)`,
+          [values.elapsed_s, values.start_datetime, duration_s || null, prior.id, userId]
+        );
+        return result.changedRows ? "updated" : "skipped";
+      }
       if (!duration_s || prior.duration_s) return "skipped";
       await db.query("UPDATE sessions SET duration_s = ? WHERE id = ? AND user_id = ? AND COALESCE(duration_s,0) = 0",
         [duration_s, prior.id, userId]);
@@ -287,7 +301,7 @@ const publicSessionWhere = visibleSession("s");
 const parisClock = new Intl.DateTimeFormat("fr-FR", {
   timeZone: "Europe/Paris", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
-const clockColumns = "TIME_FORMAT(s.start_datetime, '%H:%i:%s') AS local_start, UNIX_TIMESTAMP(s.created_at) AS saved_epoch";
+const clockColumns = "TIME_FORMAT(s.start_datetime, '%H:%i:%s') AS local_start, COALESCE(NULLIF(s.elapsed_s, 0), s.duration_s, 0) AS finish_offset, UNIX_TIMESTAMP(s.created_at) AS saved_epoch";
 
 async function orderSessions(rows, own, pool) {
   // Pour insérer les sorties privées du propriétaire dans le fil, compter
@@ -301,16 +315,20 @@ async function orderSessions(rows, own, pool) {
   const all = new Map([...publicRows, ...rows].map(row => [row.id, row]));
   const times = new Map();
   for (const row of all.values()) {
-    times.set(row.id, row.local_start || (row.saved_epoch != null ? parisClock.format(row.saved_epoch * 1000) : ""));
+    const clock = row.local_start || (row.saved_epoch != null && parisClock.format(row.saved_epoch * 1000));
+    // Une fin après minuit reste au-delà de 24 h dans la journée du départ.
+    const seconds = clock ? clock.split(":").reduce((n, part) => n * 60 + Number(part), 0) : -1;
+    times.set(row.id, seconds + (row.local_start ? Number(row.finish_offset || 0) : 0));
+    delete row.finish_offset;
     delete row.local_start;
     delete row.saved_epoch;
   }
   const compare = (a, b) => b.date.localeCompare(a.date) ||
-    times.get(b.id).localeCompare(times.get(a.id)) || String(b.id).localeCompare(String(a.id));
-  let day, position;
+    times.get(b.id) - times.get(a.id) || String(b.id).localeCompare(String(a.id));
+  let day, position, hiddenIndex;
   for (const row of [...all.values()].sort(compare)) {
-    if (day !== row.date) { day = row.date; position = 0; }
-    if (own && row.synced && !row.summary_public) row.recent_order = position + 0.5;
+    if (day !== row.date) { day = row.date; position = 0; hiddenIndex = 0; }
+    if (own && row.synced && !row.summary_public) row.recent_order = position + (++hiddenIndex / (hiddenIndex + 1));
     else row.recent_order = ++position;
   }
   return rows.sort(compare);
