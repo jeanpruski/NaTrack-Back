@@ -19,6 +19,9 @@ test("Strava utilise le sport précis, la date locale, les mètres et le temps d
     Walk: "walk",
     Hike: "walk",
     Swim: "swim",
+    Ride: "bike",
+    MountainBikeRide: "bike",
+    GravelRide: "bike",
   })) {
     assert.deepEqual(fromStrava({ ...activity, sport_type }), {
       date: "2026-03-08",
@@ -30,7 +33,11 @@ test("Strava utilise le sport précis, la date locale, les mètres et le temps d
     });
   }
   assert.equal(fromStrava({ ...activity, type: "Walk", moving_time: 0 }).duration_s, 3000);
-  assert.equal(fromStrava({ ...activity, type: "Ride" }), null);
+  assert.equal(fromStrava({ ...activity, type: "Ride" }).type, "bike");
+  for (const sport_type of ["EBikeRide", "EMountainBikeRide", "VirtualRide", "IndoorRide"]) {
+    assert.equal(fromStrava({ ...activity, type: "Ride", sport_type }), null);
+  }
+  assert.equal(fromStrava({ ...activity, type: "Ride", trainer: true }), null);
   assert.equal(fromStrava({ ...activity, distance: 0 }), null);
 });
 test("création, mise à jour partielle et validation des imports", () => {
@@ -38,7 +45,8 @@ test("création, mise à jour partielle et validation des imports", () => {
   assert.deepEqual(sessionFields(row), row);
   assert.deepEqual(sessionFields({ duration_s: null }, true), { duration_s: null });
   assert.equal(sessionFields({ date: "2025-02-29" }, true), null);
-  assert.equal(sessionFields({ ...row, type: "bike" }), null);
+  assert.equal(sessionFields({ ...row, type: "bike" }).type, "bike");
+  assert.equal(sessionFields({ ...row, type: "ebike" }), null);
   for (const duration_s of [-1, 0, 0.1, "xx", true]) {
     assert.equal(sessionFields({ ...row, duration_s }), null);
   }

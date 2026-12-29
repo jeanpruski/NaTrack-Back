@@ -150,3 +150,11 @@ test("réservation atomique, remise unique au serveur et reprise après refus ex
   );
   assert.equal(deliverOnce(dir, "2027-01", report, now, accept), false);
 });
+
+test("le vélo compte au général et dans son classement, sans modifier Terrestre", () => {
+  const bike = { ...rows[0], type: "bike", distance: 30000 };
+  const mixed = summarize([bike, { ...bike, type: "walk", distance: 500 }], pin.id);
+  assert.equal(mixed.groups[0].results[0].value, "30,50 km");
+  assert.equal(mixed.groups.find(g => g.title.startsWith("Terrestre")).results[0].value, "0,50 km");
+  assert.equal(mixed.groups.find(g => g.title === "Vélo").results[0].value, "30,00 km");
+});

@@ -57,7 +57,7 @@ function label(value, max) {
 function profileFields(input) {
   const name = label(input?.name, 32);
   if (!/[\p{L}\p{N}]/u.test(name)) fail(400, "invalid_name");
-  if (!["walk", "run", "swim", "strength"].includes(input.preferred_sport)) fail(400, "invalid_sport");
+  if (!["walk", "run", "swim", "bike", "strength"].includes(input.preferred_sport)) fail(400, "invalid_sport");
   return { name, preferred_sport: input.preferred_sport };
 }
 

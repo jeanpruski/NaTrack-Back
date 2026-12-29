@@ -81,7 +81,7 @@ const sessions = (n) => n + " séance" + (n > 1 ? "s" : "");
 function summarize(rows, adminId) {
   const members = new Map();
   for (const row of rows) {
-    if (!["run", "walk", "swim", "strength"].includes(row.type)) continue;
+    if (!["run", "walk", "swim", "bike", "strength"].includes(row.type)) continue;
     const id = String(row.user_id);
     if (!members.has(id))
       members.set(id, {
@@ -96,6 +96,7 @@ function summarize(rows, adminId) {
         run: 0,
         walk: 0,
         swim: 0,
+        bike: 0,
         strength: 0,
       });
     const m = members.get(id);
@@ -111,7 +112,7 @@ function summarize(rows, adminId) {
       const distance = Number(row.distance) || 0;
       m[row.type] += distance;
       m.all += distance;
-      if (row.type !== "swim") m.land += distance;
+      if (row.type === "run" || row.type === "walk") m.land += distance;
     }
   }
   const people = [...members.values()];
@@ -123,6 +124,7 @@ function summarize(rows, adminId) {
     ["run", "Course"],
     ["walk", "Marche"],
     ["swim", "Natation"],
+    ["bike", "Vélo"],
     ["strength", "Renforcement"],
   ]) {
     if (byTime && groups.length) break;

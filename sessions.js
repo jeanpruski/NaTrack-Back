@@ -5,10 +5,11 @@ const { saveReadings, registerCardio } = require("./cardio");
 
 const { loadIndex, decision, queueReview, attach, archiveFields, registerReviews } = require("./import-reviews");
 
-const types = new Set(["run", "walk", "swim", "strength"]);
+const types = new Set(["run", "walk", "swim", "bike", "strength"]);
 const stravaTypes = new Map([
   ["Run", "run"], ["TrailRun", "run"], ["VirtualRun", "run"],
   ["Walk", "walk"], ["Hike", "walk"], ["Swim", "swim"],
+  ["Ride", "bike"], ["MountainBikeRide", "bike"], ["GravelRide", "bike"],
   ["WeightTraining", "strength"], ["Workout", "strength"], ["Pilates", "strength"],
 ]);
 
@@ -81,7 +82,10 @@ function importFields(body) {
 }
 
 function stravaSport(activity) {
-  return stravaTypes.get(activity.sport_type || activity.type);
+  const sport = stravaTypes.get(activity.sport_type || activity.type);
+  if (sport === "bike" && (activity.trainer || activity.indoor ||
+    ["EBikeRide", "EMountainBikeRide", "VirtualRide"].includes(activity.type))) return undefined;
+  return sport;
 }
 
 function fromStrava(activity) {

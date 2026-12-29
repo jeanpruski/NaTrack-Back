@@ -209,3 +209,7 @@ Dans `~/natrack-private/monthly-report` (mode 700, hors du site), définir `reci
 - `node monthly-report.js --send-due` remet le bilan au programme local `/usr/sbin/sendmail` à 23 h 59 le dernier jour du mois, heure de Paris. Le script accepte un rattrapage le 1er avant 3 h, notamment après un échec explicite. Aucun argument ne permet de forcer le destinataire ou la période en mode envoi.
 - Sur l’hébergement en UTC, utiliser une seule entrée cron `9,59 * 1,28-31 * *` avec le binaire Node de NaTrack et le chemin absolu de la commande. Rediriger les deux sorties vers un journal dans le dossier privé. Le script détermine lui-même la date parisienne et gère le changement d’heure.
 - La création exclusive de `AAAA-MM.status` bloque toute seconde remise pour le mois. L’état `accepted` indique l’acceptation locale, sans garantir la livraison finale. Si l’état reste `pending`, vérifier les journaux de messagerie avant toute intervention pour éviter les doublons. Pour arrêter les envois, retirer uniquement l’entrée de cette commande.
+
+## Vélo extérieur
+
+Après sauvegarde, vérifier que le type de séance est bien l’ENUM à quatre sports de NaTrack puis appliquer `migrate-bike.sql` avant la mise en service. Les synchronisations et le webhook classent Ride, MountainBikeRide et GravelRide en `bike`. Les activités identifiées comme électriques, virtuelles ou sur home trainer sont exclues. Le vélo compte au classement général et possède son propre classement. Terrestre reste limité à la course et à la marche.

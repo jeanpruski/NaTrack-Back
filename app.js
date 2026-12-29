@@ -510,6 +510,7 @@ api.get("/dashboard/global", async (_req, res) => {
   try {
     const [users] = await pool.query(
       `SELECT s.user_id, u.name AS user_name, COUNT(*) AS sessions, SUM(s.distance) AS distance,
+        SUM(CASE WHEN s.type='bike' THEN s.distance ELSE 0 END) AS bike_distance,
         SUM(CASE WHEN s.type='swim' THEN s.distance ELSE 0 END) AS swim_distance,
         SUM(CASE WHEN s.type='run' THEN s.distance ELSE 0 END) AS run_distance,
         SUM(CASE WHEN s.type='walk' THEN s.distance ELSE 0 END) AS walk_distance,
@@ -521,7 +522,7 @@ api.get("/dashboard/global", async (_req, res) => {
        GROUP BY s.user_id, u.name ORDER BY distance DESC`
     );
     const totals = {};
-    for (const key of ["sessions", "distance", "swim_distance", "run_distance", "walk_distance", "strength_sessions", "strength_duration_s", "duration_s"]) {
+    for (const key of ["sessions", "distance", "swim_distance", "run_distance", "walk_distance", "bike_distance", "strength_sessions", "strength_duration_s", "duration_s"]) {
       totals[key] = users.reduce((sum, user) => sum + Number(user[key] || 0), 0);
     }
     res.set("Cache-Control", "no-store");
