@@ -282,6 +282,40 @@ const visibleSession = (table) => `COALESCE(u.is_bot, 0) = 0 AND u.tracker_activ
   AND (${table}.strava_activity_id IS NULL OR u.publish_synced_stats = 1)`;
 const publicSessionWhere = visibleSession("s");
 
+// Strava fournit l'heure locale du départ. Pour une saisie sans départ,
+// conserver la date choisie et prendre uniquement l'heure de création à Paris.
+const parisClock = new Intl.DateTimeFormat("fr-FR", {
+  timeZone: "Europe/Paris", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+const clockColumns = "TIME_FORMAT(s.start_datetime, '%H:%i:%s') AS local_start, UNIX_TIMESTAMP(s.created_at) AS saved_epoch";
+
+async function orderSessions(rows, own, pool) {
+  // Pour insérer les sorties privées du propriétaire dans le fil, compter
+  // les résumés publics qui les précèdent, sans divulguer d'horaire.
+  const hiddenDays = own ? [...new Set(rows.filter(r => r.synced && !r.summary_public).map(r => r.date))] : [];
+  const [publicRows] = hiddenDays.length ? await pool.query(
+    `SELECT s.id, DATE_FORMAT(s.date, '%Y-%m-%d') AS date, ${clockColumns}
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE ${publicSessionWhere} AND s.date IN (?)`,
+    [hiddenDays]
+  ) : [[]];
+  const all = new Map([...publicRows, ...rows].map(row => [row.id, row]));
+  const times = new Map();
+  for (const row of all.values()) {
+    times.set(row.id, row.local_start || (row.saved_epoch != null ? parisClock.format(row.saved_epoch * 1000) : ""));
+    delete row.local_start;
+    delete row.saved_epoch;
+  }
+  const compare = (a, b) => b.date.localeCompare(a.date) ||
+    times.get(b.id).localeCompare(times.get(a.id)) || String(b.id).localeCompare(String(a.id));
+  let day, position;
+  for (const row of [...all.values()].sort(compare)) {
+    if (day !== row.date) { day = row.date; position = 0; }
+    if (own && row.synced && !row.summary_public) row.recent_order = position + 0.5;
+    else row.recent_order = ++position;
+  }
+  return rows.sort(compare);
+}
+
 function registerSessions(api, pool, auth, admin) {
   const handle = (fn) => (req, res, next) => fn(req, res).catch(next);
   registerReviews(api, pool, auth, handle);
@@ -317,7 +351,7 @@ function registerSessions(api, pool, auth, admin) {
     const [rows] = await pool.query(
       `SELECT s.id, DATE_FORMAT(s.date, '%Y-%m-%d') AS date,
         s.distance, s.duration_s, s.type, s.user_id, u.name AS user_name, u.is_bot,
-        s.run_efforts,
+        s.run_efforts, ${limit ? "" : clockColumns + ","}
         (s.team_route IS NOT NULL AND s.strava_activity_id IS NULL) AS has_route,
         (s.strava_activity_id IS NOT NULL) AS synced,${ownerColumns}
         (SELECT COUNT(*) FROM session_likes l WHERE l.session_id = s.id) AS likes_count` +
@@ -328,7 +362,7 @@ function registerSessions(api, pool, auth, admin) {
       if (row.type === "run" && row.synced && row.run_efforts) row.run_efforts = JSON.parse(row.run_efforts);
       else delete row.run_efforts;
     }
-    if (!limit) return res.json(rows);
+    if (!limit) return res.json(await orderSessions(rows, own, pool));
     const [[{ total }]] = await pool.query("SELECT COUNT(*) AS total" + source, params);
     res.json({ rows, page, limit, total });
   });
@@ -493,4 +527,4 @@ function registerSessions(api, pool, auth, admin) {
   }
 }
 
-module.exports = { lockImportOwner, publicSessionWhere, manualFields, registerSessions, stravaSport, fromStrava, importFields, importSessions, sessionFields };
+module.exports = { orderSessions, lockImportOwner, publicSessionWhere, manualFields, registerSessions, stravaSport, fromStrava, importFields, importSessions, sessionFields };

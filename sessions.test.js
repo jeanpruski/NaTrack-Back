@@ -198,7 +198,7 @@ test("la vue publique et la vue administrateur ne sélectionnent que les résum�
     await routes.get("get" + url)(req, res);
     const { sql } = queries.pop();
     assert.ok(sql.includes(publicSessionWhere));
-    assert.doesNotMatch(sql, /start_datetime|created_at AS|AS created_at|strava_name|AS strava_activity_id|polyline/i);
+    assert.doesNotMatch(sql, /AS start_datetime|created_at AS|AS created_at|strava_name|AS strava_activity_id|polyline/i);
   }
   await routes.get("get/me/sessions")(req, res);
   assert.match(queries.pop().sql, /AS strava_activity_id/);
@@ -288,4 +288,27 @@ test("la cloche ne montre que les encouragements publics reçus par le compte co
   };
   await route[1]({ user: { id: "owner" }, query: { id: "someone-else" } }, res);
   assert.deepEqual(res.data, [entry]);
+});
+
+test("ordre local des départs et saisies antidatées, sans exposer les horaires", async () => {
+  const { orderSessions } = require("./sessions");
+  const date = "2026-01-03";
+  const rows = [
+    { id: "z", date, local_start: "10:14:59" },
+    { id: "a", date, saved_epoch: Date.parse("2026-07-12T08:15:00Z") / 1000 },
+    { id: "b", date, saved_epoch: Date.parse("2026-12-01T09:14:00Z") / 1000 },
+    { id: "c", date: "2026-01-04", local_start: "00:00:00" },
+  ];
+  await orderSessions(rows, false);
+  assert.deepEqual(rows.map(r => [r.id, r.recent_order]), [["c", 1], ["a", 1], ["z", 2], ["b", 3]]);
+  for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ["date", "id", "recent_order"]);
+});
+
+test("une séance privée se place entre deux résumés publics", async () => {
+  const { orderSessions } = require("./sessions");
+  const date = "2026-01-03";
+  const rows = [{ id: "a", date, synced: 1, summary_public: 0, local_start: "11:00:00" }];
+  const pool = { query: async () => [[{ id: "b", date, local_start: "12:00:00" }, { id: "c", date, local_start: "10:00:00" }]] };
+  await orderSessions(rows, true, pool);
+  assert.equal(rows[0].recent_order, 1.5);
 });

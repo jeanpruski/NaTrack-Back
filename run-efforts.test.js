@@ -60,11 +60,11 @@ test("le webhook actualise les efforts, la liste les préserve tant que la cours
 test("seuls les résumés des courses liées exposent leurs durées par distance", async () => {
   let list;
   const api = { get(path, fn) { if (path === "/sessions") list = fn; }, post() {}, put() {}, delete() {} };
-  const row = { type: "run", synced: 1, run_efforts: JSON.stringify({ 10000: 3238 }) };
+  const row = { date: "2026-03-01", type: "run", synced: 1, run_efforts: JSON.stringify({ 10000: 3238 }) };
   registerSessions(api, { query: async (sql) => {
     assert.match(sql, /s\.run_efforts/);
     assert.match(sql, /u\.publish_synced_stats = 1/);
-    return [[{ ...row }, { ...row, type: "walk" }, { ...row, synced: 0 }]];
+    return [[{ ...row, id: "c" }, { ...row, id: "b", type: "walk" }, { ...row, id: "a", synced: 0 }]];
   } });
   let results;
   await list({ params: {}, query: {} }, { set() {}, json(rows) { results = rows; } });
