@@ -190,3 +190,14 @@ Les notifications, la synchronisation récente et le rattrapage annuel utilisent
 - En cas de doute, `uncertain` compte les activités à vérifier, exclues des totaux. `GET /me/import-reviews` fournit les choix du membre et, pour un administrateur actif, ceux des membres qui publient leurs résumés. L’heure éventuelle reste réservée au propriétaire.
 - `POST /me/import-reviews/:id` accepte `{"action":"create"}`, `{"action":"ignore"}` ou `{"action":"update","candidate":{"id":"…","distance":5000,"has_route":0}}`. La distance et la présence du GPX servent à vérifier que la cible n’a pas changé. La transaction contrôle les droits, la liaison, le sport et le jour. Un conflit renvoie 409 et nécessite de recharger la liste.
 - Une association conserve l’identifiant NaTrack, les mentions « J’aime » et la durée connue si la nouvelle mesure manque. Un GPX manuel est retiré après choix explicite. Un refus vide les valeurs à importer et conserve une référence pour ne pas redemander la même activité.
+
+## Bilan mensuel privé
+
+La commande `monthly-report.js` vit à côté de l’API sans route HTTP. Elle lit les séances visibles au classement du membre connecté, y compris les statistiques des fichiers explicitement partagés. Elle ne modifie aucune table et n’interroge pas Strava. Elle classe les distances par sport et la durée du renforcement. Les durées manquantes ne retirent aucune distance.
+
+Dans `~/natrack-private/monthly-report` (mode 700, hors du site), définir `recipient.json` (mode 600) avec les champs `id` et `email` du seul destinataire, tous deux sous forme de chaînes. Le compte doit toujours être l’administrateur actif désigné par `NATRACK_ACTIVITY_ADMIN_ID` et conserver cette même adresse. Un changement bloque la remise. Ne pas versionner ce fichier ni les messages produits.
+
+- `node monthly-report.js --preview 2026-12` produit le courriel MIME sur la sortie standard sans envoi et sans réservation. L’aperçu contient des données personnelles.
+- `node monthly-report.js --send-due` remet le bilan au programme local `/usr/sbin/sendmail` à 23 h 59 le dernier jour du mois, heure de Paris. Le script accepte un rattrapage le 1er avant 3 h, notamment après un échec explicite. Aucun argument ne permet de forcer le destinataire ou la période en mode envoi.
+- Sur l’hébergement en UTC, utiliser une seule entrée cron `9,59 * 1,28-31 * *` avec le binaire Node de NaTrack et le chemin absolu de la commande. Rediriger les deux sorties vers un journal dans le dossier privé. Le script détermine lui-même la date parisienne et gère le changement d’heure.
+- La création exclusive de `AAAA-MM.status` bloque toute seconde remise pour le mois. L’état `accepted` indique l’acceptation locale, sans garantir la livraison finale. Si l’état reste `pending`, vérifier les journaux de messagerie avant toute intervention pour éviter les doublons. Pour arrêter les envois, retirer uniquement l’entrée de cette commande.
