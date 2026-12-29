@@ -35,8 +35,8 @@ function quote(value) {
   );
 }
 
-async function verify(file) {
-  const required = new Set(["users", "sessions", "strava_accounts"]);
+async function verify(file, tables = []) {
+  const required = new Set(["users", "sessions", "strava_accounts", ...tables]);
   const hash = crypto.createHash("sha256");
   const input = fs.createReadStream(file);
   input.on("data", (chunk) => hash.update(chunk));
@@ -109,19 +109,23 @@ async function writeArchive(bin, flags, database, partial) {
       zlib.createGzip(),
       fs.createWriteStream(partial, { mode: 0o600, flags: "wx" })
     );
+    return [...tables.keys()];
   } finally {
     // Fermer la connexion rend aussi les verrous, même en cas d’erreur du client dump.
     await db.end();
   }
 }
 
-async function backup() {
+function backupRoot() {
+  return path.resolve(process.env.NATRACK_BACKUP_DIR || path.join(os.homedir(), "natrack-sauvegardes"));
+}
+
+async function createArchive(root) {
   process.umask(0o077);
   const env = process.env;
   if (!env.DB_NAME || !env.DB_USER || env.DB_NAME.startsWith("-"))
     throw new Error("Configuration MySQL incomplète.");
   const { bin, maria, mysql8 } = dumpClient();
-  const root = path.resolve(env.NATRACK_BACKUP_DIR || path.join(os.homedir(), "natrack-sauvegardes"));
   await fsp.mkdir(root, { recursive: true, mode: 0o700 });
   const dir = await fsp.mkdtemp(path.join(root, new Date().toISOString().replace(/[:.]/g, "-") + "-"));
   const file = path.join(dir, "natrack.sql.gz");
@@ -156,23 +160,58 @@ async function backup() {
       "--default-character-set=utf8mb4",
     ];
     if (!maria && mysql8) flags.push("--column-statistics=0", "--set-gtid-purged=OFF");
-    await writeArchive(bin, flags, env.DB_NAME, partial);
-    const digest = await verify(partial);
+    const tables = await writeArchive(bin, flags, env.DB_NAME, partial);
+    const digest = await verify(partial, tables);
     await fsp.writeFile(path.join(dir, "SHA256SUMS"), digest + "  natrack.sql.gz\n", {
       mode: 0o600,
       flag: "wx",
     });
     await fsp.rename(partial, file);
-    console.log("Sauvegarde SQL vérifiée", file);
+    return dir;
   } finally {
     await fsp.rm(config, { force: true });
     await fsp.rm(partial, { force: true });
   }
 }
 
-if (require.main === module)
-  backup().catch((error) => {
-    console.error(error.message);
+async function backup() {
+  const dir = await createArchive(backupRoot());
+  console.log("Sauvegarde SQL vérifiée", path.join(dir, "natrack.sql.gz"));
+}
+
+function monthToSave(now) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const { year, month, day, hour, minute } = Object.fromEntries(
+    parts.map(({ type, value }) => [type, Number(value)])
+  );
+  if (day !== 1 || hour * 60 + minute < 10 || hour >= 3) return null;
+  return new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+}
+
+async function monthlyBackup(now = new Date(), root = backupRoot(), create = createArchive) {
+  const month = monthToSave(now);
+  if (!month) return;
+  const monthly = path.join(root, "mensuelles");
+  const destination = path.join(monthly, month);
+  for (const dir of [root, monthly]) {
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!(await fsp.lstat(dir)).isDirectory()) throw new Error("Dossier de sauvegarde inattendu.");
+  }
+  if (fs.existsSync(destination)) return;
+  // Le dossier du mois ne devient visible qu’après contrôle et retrait du fichier de connexion.
+  const dir = await create(monthly);
+  await fsp.rename(dir, destination);
+  console.log("Sauvegarde mensuelle vérifiée", path.join(destination, "natrack.sql.gz"));
+}
+
+if (require.main === module) {
+  const run = process.argv[2] === "--monthly" ? monthlyBackup : backup;
+  run().catch((error) => {
+    console.error(new Date().toISOString(), error.message);
     process.exitCode = 1;
   });
-module.exports = { backup, verify, dumpGroups };
+}
+module.exports = { backup, verify, dumpGroups, monthToSave, monthlyBackup };

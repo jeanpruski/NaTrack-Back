@@ -12,7 +12,15 @@ npm run backup
 
 La sauvegarde exclut les comptes marqués `is_bot = 1`, leurs séances et les références associées dans les tables de NaTrack. Tous les humains sont conservés, y compris les quatre profils hors classement. Le compte SQL doit aussi disposer du droit `LOCK TABLES` si des bots ou des tables MyISAM sont présents. Un verrou en lecture maintient la cohérence entre les exports filtrés et suspend brièvement les écritures. Prévoir une fenêtre de maintenance. Après suppression des bots, le script utilise un seul export. Le verrou reste nécessaire tant qu’il existe des tables MyISAM.
 
-Le script écrit un dossier privé horodaté sous `~/natrack-sauvegardes`. Pour changer de destination, régler `NATRACK_BACKUP_DIR` sur un dossier privé hors du site et de Git. La commande relit l’archive gzip, vérifie la présence de `users`, `sessions` et `strava_accounts`, puis affiche le chemin de `natrack.sql.gz`. En cas d’échec, interrompre la mise à jour. Ne pas modifier le schéma pendant la sauvegarde. La cohérence transactionnelle concerne les tables InnoDB.
+Le script écrit un dossier privé horodaté sous `~/natrack-sauvegardes`. Pour changer de destination, régler `NATRACK_BACKUP_DIR` sur un dossier privé hors du site et de Git. La commande relit l’archive gzip, vérifie la présence de toutes les tables de la base, puis affiche le chemin de `natrack.sql.gz`. En cas d’échec, interrompre la mise à jour. Ne pas modifier le schéma pendant la sauvegarde. La cohérence transactionnelle concerne les tables InnoDB.
+
+### Sauvegarde mensuelle
+
+La commande `node backup-db.js --monthly` sauvegarde toute la base le premier du mois à 00 h 10, heure de Paris. Elle range le résultat sous `~/natrack-sauvegardes/mensuelles/AAAA-MM/` avec le mois qui vient de se terminer. Elle ne modifie ni les données ni les archives existantes. Seuls les dossiers terminés et vérifiés portent le nom du mois. La sauvegarde est un instantané à l’heure d’exécution, indépendant du courriel.
+
+Sur l’hébergement en UTC, la tâche `10,40 0,1,22,23 1,28-31 * *` lance cette commande sous `flock -n` avec un verrou propre à NaTrack. Elle couvre les changements d’heure et permet une nouvelle tentative jusqu’à 03 h, heure de Paris, si l’export n’a pas abouti. Consulter `~/natrack-private/monthly-backup.log` et vérifier `SHA256SUMS` dans le dossier du mois. Aucune purge automatique.
+
+### Contrôle et restauration
 
 Copier le dossier de sauvegarde hors du serveur, de façon sécurisée. Il contient les données des comptes et des jetons Strava. Dans cette copie, vérifier l’intégrité puis tester la restauration sur une **base de test vide et isolée**, sans application ni tâche planifiée connectée. Adapter le client et le compte de test à l’environnement.
 

@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const { gzipSync } = require("node:zlib");
-const { verify, dumpGroups } = require("./backup-db");
+const { verify, dumpGroups, monthToSave, monthlyBackup } = require("./backup-db");
 const { purgeBots, prepareTables } = require("./purge-bots");
 const { botCriteria } = require("./bot-data");
 const { configureTeam } = require("./configure-team");
@@ -19,6 +19,7 @@ test("la vérification refuse une archive tronquée ou sans les comptes Strava",
   const data = gzipSync(prefix + "CREATE TABLE `strava_accounts` (\n");
   await fs.writeFile(file, data);
   assert.match(await verify(file), /^[a-f0-9]{64}$/);
+  await assert.rejects(verify(file, ["account_settings"]), /account_settings/);
   await fs.writeFile(file, data.subarray(0, data.length - 4));
   await assert.rejects(verify(file));
 });
@@ -124,4 +125,40 @@ test("la purge refuse les comptes protégés et annule une suppression incohére
   await assert.rejects(purgeBots(changed.db, true), /Vérification impossible/);
   assert.equal(changed.actions.at(-1), "rollback");
   assert(!changed.actions.includes("commit"));
+});
+
+test("la sauvegarde couvre le mois clos en heure de Paris, puis offre une fenêtre de reprise", () => {
+  assert.equal(monthToSave(new Date("2026-12-31T23:09Z")), null);
+  assert.equal(monthToSave(new Date("2026-12-31T23:10Z")), "2026-12");
+  assert.equal(monthToSave(new Date("2027-01-01T01:40Z")), "2026-12");
+  assert.equal(monthToSave(new Date("2027-01-01T02:00Z")), null);
+  assert.equal(monthToSave(new Date("2027-06-30T22:10Z")), "2027-06");
+  assert.equal(monthToSave(new Date("2028-02-29T23:10Z")), "2028-02");
+  assert.equal(monthToSave(new Date("2027-07-02T00:10Z")), null);
+});
+
+test("une erreur laisse le mois disponible, une réussite conserve les archives précédentes sans doublon", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "natrack-month-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const month = path.join(root, "mensuelles", "2026-12");
+  const now = new Date("2026-12-31T23:10Z");
+  const fail = async () => { throw new Error("hors ligne"); };
+  await fs.writeFile(path.join(root, "ancienne"), "conserver");
+  await assert.rejects(monthlyBackup(now, root, fail), /hors ligne/);
+  await assert.rejects(fs.stat(month), { code: "ENOENT" });
+  await monthlyBackup(now, root, async (parent) => {
+    const dir = await fs.mkdtemp(path.join(parent, "export-"));
+    await fs.writeFile(path.join(dir, "natrack.sql.gz"), "complet");
+    return dir;
+  });
+  await monthlyBackup(new Date("2026-12-31T23:40Z"), root, fail);
+  assert.equal(await fs.readFile(path.join(month, "natrack.sql.gz"), "utf8"), "complet");
+  assert.equal(await fs.readFile(path.join(root, "ancienne"), "utf8"), "conserver");
+});
+
+test("la sauvegarde refuse un lien vers un autre dossier", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "natrack-link-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.symlink(root, path.join(root, "mensuelles"));
+  await assert.rejects(monthlyBackup(new Date("2026-12-31T23:10Z"), root, () => assert.fail()), /inattendu/);
 });
